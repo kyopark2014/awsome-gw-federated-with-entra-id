@@ -2,6 +2,29 @@
 
 이 repo는 [awsome-ai-gateway](https://github.com/aws-samples/sample-agentic-ai-acceleration-kr/tree/main/projects/awsome-ai-gateway)로 부터 가져와서 Entra-ID로 Federation하는것을 구현하고 설명합니다.
 
+## 목차
+
+- [설치전 설정](#설치전-설정)
+  - [본문 확인을 위한 로깅 설정](#본문-확인을-위한-로깅-설정)
+  - [API Key(Virtual Key)의 유효기간 설정](#api-keyvirtual-key의-유효기간-설정)
+  - [Web Search](#web-search)
+  - [Entra-Id Federation](#entra-id-federation)
+- [설치](#설치)
+- [Entra-ID Federation](#entra-id-federation-1)
+  - [1) Azure App Registration → Cognito IdP](#1-azure-app-registration--cognito-idp)
+  - [2) Admin UI HTTPS + SSO (도메인)](#2-admin-ui-https--sso-도메인)
+  - [3) 최초 사용자 프로비저닝](#3-최초-사용자-프로비저닝-admin-ui-user_not_provisioned)
+  - [4) admin-api named fallback](#4-admin-api-named-fallback)
+  - [5) 검증](#5-검증)
+  - [6) 트러블슈팅](#6-트러블슈팅)
+- [사용자 설정](#사용자-설정)
+  - [gateway-cli v2의 설치](#gateway-cli-v2의-설치)
+- [정리](#정리)
+  - [Agent의 등록 및 활용](#agent의-등록-및-활용)
+  - [Agent Key(VK) 업데이트](#agent-keyvk-업데이트)
+  - [Bedrock 모델 허용 (Claude 5 / GPT-6 등)](#bedrock-모델-허용-claude-5--gpt-6-등--iam이-두-번째-게이트)
+  - [참고 자료](#참고-자료)
+
 ## 설치전 설정
 
 ### 본문 확인을 위한 로깅 설정
@@ -403,7 +426,7 @@ https://admin.my-agentic-ai.click/api/auth/login
 
 ### Agent의 등록 및 활용
 
-Agent(예: agentic-work)는 Entra-ID 계정이 없으므로 Hosted UI federation 대신 Cognito에 **수동 사용자**로 등록하고 Virtual Key(VK)를 발급합니다. 저장소 루트의 `./add_agent.sh`를 사용합니다 (`config.json` 필요).
+Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대신 Cognito에 **수동 사용자**로 등록하고 Virtual Key(VK)를 발급합니다. 저장소 루트의 `./add_agent.sh`를 사용합니다 (`config.json` 필요).
 
 **사용법**
 
@@ -421,7 +444,7 @@ Agent(예: agentic-work)는 Entra-ID 계정이 없으므로 Hosted UI federation
 **잘못된 예 (underscore만 있는 그룹명)**
 
 ```bash
-./add_agent.sh agentic-work --group AWS_Agents
+./add_agent.sh hr-bot --group AWS_Agents
 # [add_agent:err] 팀명에 underscore(_) 가 있으면 Claude_dept_team 형식으로 해석됩니다.
 #   부서+팀: Claude_AWS_Users 처럼 접두사 포함 전체 이름을 주세요
 ```
@@ -429,13 +452,13 @@ Agent(예: agentic-work)는 Entra-ID 계정이 없으므로 Hosted UI federation
 **정상 예 (부서 AWS / 팀 Agents)**
 
 ```bash
-./add_agent.sh agentic-work --group Claude_AWS_Agents
+./add_agent.sh hr-bot --group Claude_AWS_Agents
 ```
 
 실행 결과 예:
 
 ```text
-[add_agent] agent=agentic-work@agents.local group=Claude_AWS_Agents
+[add_agent] agent=hr-bot@agents.local group=Claude_AWS_Agents
 [add_agent] 팀 그룹 생성: Claude_AWS_Agents
 [add_agent] Cognito agent 사용자 생성 중...
 [add_agent] 영구 비밀번호 설정...
@@ -447,13 +470,13 @@ Agent(예: agentic-work)는 Entra-ID 계정이 없으므로 Hosted UI federation
 [add_agent] Virtual Key 발급 완료 (1인 1키 — 이전 ACTIVE 키는 만료될 수 있음)
 
   action:        create
-  agent:         agentic-work@agents.local
+  agent:         hr-bot@agents.local
   group:         Claude_AWS_Agents
   password:      Ag_…!          # 스크립트가 출력한 영구 비밀번호
   virtual_key:   vk-…           # Agent에 넣을 Key
 ```
 
-**Agent(agentic-work 등)에 넣을 값**
+**Agent(hr-bot 등)에 넣을 값**
 
 | 필드 | 값 |
 |------|-----|
@@ -465,28 +488,55 @@ export ANTHROPIC_BASE_URL="https://llm.my-agentic-ai.click"
 export VIRTUAL_KEY='vk-…'
 ```
 
-재발급:
-
-```bash
-./add_agent.sh agentic-work@agents.local --group Claude_AWS_Agents
-# 또는
-./add_apiKey.sh agentic-work@agents.local --password '<출력된-password>'
-```
-
 > exchange 시 DB 사용자/팀이 자동 반영됩니다. 팀 예산이 꺼져 있으면 추론이 **429**이므로 Admin UI → Budgets에서 `AWS` / `Agents` 팀을 활성화하세요. VK TTL은 Helm `vkTtlHours`(현재 4320h)를 따릅니다.
 
-**agentic-work에 키를 넣을 때 (운영 함정)**
+### Agent Key(VK) 업데이트
 
-agentic-work는 게이트웨이 키를 여러 곳에 둡니다. UI 모달에만 넣고 끝나면 **채팅이 다른 키를 쓰는** 경우가 있습니다.
+이미 등록된 Agent의 Virtual Key만 갱신할 때는 [`update_apiKey.py`](update_apiKey.py)를 사용합니다. Cognito Agent 계정으로 `USER_PASSWORD_AUTH` → `POST /v1/auth/exchange` 하며, **1인 1키**라서 새 키 발급 시 이전 ACTIVE 키는 만료될 수 있습니다. 신규 Agent 생성·그룹 변경은 `./add_agent.sh`를 쓰세요.
 
-| 위치 | 역할 |
+**사전 조건**
+
+- `config.json` (또는 `GATEWAY_CONFIG`)에 pool / client / admin-api URL
+- Cognito에 Agent 존재 (`hr-bot@agents.local` 등) + `Claude_*` 팀 그룹 소속
+- `aws` CLI · `python3`
+
+**사용 예 (hr-bot)**
+
+```bash
+# 1) 이전에 저장해 둔 비밀번호로 재발급
+./update_apiKey.py hr-bot --password 'Ag_…!'
+
+# 2) 비밀번호를 모를 때 — 영구 비번을 새로 설정한 뒤 발급
+./update_apiKey.py hr-bot
+
+# 3) 지정한 비번으로 설정 후 발급
+./update_apiKey.py hr-bot --set-password 'Ag_NewPass1!'
+
+# 4) 키를 파일로 저장 (mode 0600)
+./update_apiKey.py hr-bot --out /tmp/hr-bot.vk
+```
+
+이름에 `@`가 없으면 `{name}@agents.local`로 해석합니다 (`hr-bot` → `hr-bot@agents.local`).
+
+**출력 예**
+
+```text
+[update_apiKey] agent=hr-bot@agents.local admin_api=https://admin-api.my-agentic-ai.click
+[update_apiKey] USER_PASSWORD_AUTH 로 id_token 요청...
+[update_apiKey] POST https://admin-api.my-agentic-ai.click/v1/auth/exchange
+[update_apiKey] Virtual Key 발급 완료 (1인 1키 — 이전 ACTIVE 키는 만료될 수 있음)
+
+  agent:         hr-bot@agents.local
+  password:      Ag_…!
+  virtual_key:   vk-…
+```
+
+발급된 `virtual_key`를 Agent 설정의 Key / `VIRTUAL_KEY` / Secrets Manager 등에 **교체**하세요. 옛 키를 캐시에 남겨 두면 401이 납니다.
+
+| 목적 | 명령 |
 |------|------|
-| LLM Gateway 모달 → `config.json` / Secrets Manager `agentic-work/llm-gateway-key` | 공유 fallback 키 |
-| ECS 태스크 env `LLM_GATEWAY_KEY` | **config보다 우선**. SM을 바꿔도 재배포 전까지 옛 env가 남을 수 있음 |
-| `litellm/virtual_key.json` (유저별 캐시) | email 로그인 시 **공유 키를 덮어씀**. 죽은 `vk-…`가 있으면 모달 갱신과 무관하게 401 |
-
-실측: 옛 공유 키·유저 캐시 키는 `GET /v1/models` → **401**, `add_agent.sh`로 받은 새 키만 **200**.  
-키를 바꾼 뒤에는 (1) SM 갱신 (2) 유저 캐시 교체/삭제 (3) ECS `force-new-deployment`까지 하는 것이 안전합니다. agentic-work UI가 `"답변을 찾지 못하였습니다."`만 보여 줘도, AgentCore 로그에는 `401 Unauthorized` / `PermissionDenied`가 남습니다.
+| VK만 재발급 | `./update_apiKey.py hr-bot` |
+| 그룹까지 다시 맞춤 | `./add_agent.sh hr-bot --group Claude_AWS_Agents` |
 
 ### Bedrock 모델 허용 (Claude 5 / GPT-6 등) — IAM이 두 번째 게이트
 
@@ -577,6 +627,6 @@ DB에 alias가 없을 때만 [`add_model.sh`](add_model.sh)로 등록합니다. 
 
 - Cognito ↔ Entra federation: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](deployment/docs/eks-fargate/10-entra-cognito-federation.md)
 - 설치 기록: [installation-log.md](installation-log.md)
-- Agent: [`add_agent.sh`](add_agent.sh), VK 재발급: [`add_apiKey.sh`](add_apiKey.sh), 모델 alias: [`add_model.sh`](add_model.sh)
+- Agent: [`add_agent.sh`](add_agent.sh), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), 모델 alias: [`add_model.sh`](add_model.sh)
 - IRSA 모델 ARN: `deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` → `bedrock_allowed_model_arns`
 

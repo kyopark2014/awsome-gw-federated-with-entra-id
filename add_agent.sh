@@ -330,10 +330,10 @@ cat <<EOF
   export ANTHROPIC_BASE_URL="$ANTHROPIC_BASE_URL"
   export VIRTUAL_KEY='$VK'
 
-  # 재발급
+  # 재발급 (VK만)
+  ./update_apiKey.py $AGENT_EMAIL --password '$PASSWORD'
+  # 그룹까지 다시 맞추려면
   ./add_agent.sh $AGENT_EMAIL --group $TEAM_GROUP
-  # 또는
-  ./add_apiKey.sh $AGENT_EMAIL --password '$PASSWORD'
 
   DB 반영: exchange 시 자동. 팀 예산 미설정이면 API 429 — Admin UI Budgets 에서 활성화
 

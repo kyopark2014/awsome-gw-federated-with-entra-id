@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# add_agent.sh / add_apiKey.sh / add_user.sh / add_team.sh / add_model.sh 가 공통으로 source 합니다.
+# add_agent.sh / add_user.sh / add_team.sh / add_model.sh 가 공통으로 source 합니다.
+# (update_apiKey.py 는 같은 config.json 을 직접 읽습니다.)
 # 설정은 스크립트와 같은 디렉터리의 config.json (또는 GATEWAY_CONFIG 경로)입니다.
 # 이미 export 된 환경변수가 있으면 config 값보다 우선합니다.
 #
