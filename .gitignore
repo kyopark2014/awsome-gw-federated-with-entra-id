@@ -10,6 +10,3 @@ admin-ui/node_modules/
 *.swp
 .idea/
 .vscode/
-
-# Local scratch
-entra-id-federation.md

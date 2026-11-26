@@ -1,0 +1,539 @@
+# Cognito + Microsoft Entra ID Federation
+
+이 문서는 **AWSome AI Gateway**에서 Amazon Cognito User Pool에 Microsoft Entra ID(구 Azure AD)를 **OIDC Identity Provider**로 붙이는 방법을 설명합니다.
+
+최종 사용자(gateway-cli / Admin UI)가 받는 토큰은 여전히 **Cognito `id_token`** 입니다. Entra는 Cognito Hosted UI 뒤의 IdP이며, admin-api는 Cognito issuer/JWKS만 검증합니다.
+
+| 항목 | 내용 |
+|------|------|
+| 패턴 | Entra → Cognito Federation (OIDC) → Pre Token Lambda → `/v1/auth/exchange` |
+| Terraform | `deployment/terraform/modules/cognito/` (`provider_name = EntraID`) |
+| 상세 설계 | [10-entra-cognito-federation.md](./deployment/docs/eks-fargate/10-entra-cognito-federation.md) |
+
+## 목차
+
+- [흐름 개요](#흐름-개요)
+- [Entra-ID 설정](#entra-id-설정)
+- [Terraform 준비](#terraform-준비)
+- [Pre Token Generation Lambda](#pre-token-generation-lambda)
+- [Cognito / Terraform 연결](#cognito--terraform-연결)
+- [클레임·그룹 주의사항](#클레임그룹-주의사항)
+- [검증](#검증)
+
+---
+
+## 흐름 개요
+
+```text
+gateway-cli / Admin UI
+        │  PKCE → Cognito Hosted UI
+        ▼
+Cognito  (IdP 선택: EntraID)
+        │  OIDC authorize / token
+        ▼
+Microsoft Entra ID  (login.microsoftonline.com/<tenant>/v2.0)
+        │  profile (email, name, sub, …)
+        ▼
+Cognito federated user + Pre Token Generation Lambda
+        │  Claude_* 없으면 Claude_AWS_Users 주입
+        ▼
+Cognito id_token  (cognito:groups)
+        ▼
+POST /v1/auth/exchange → Virtual Key / auth.users 프로비저닝
+```
+
+- App client `supported_identity_providers = ["COGNITO", "EntraID"]` — native Cognito는 break-glass용으로 유지합니다.
+- Azure **Redirect URI**에는 Cognito의 `.../oauth2/idpresponse`만 등록합니다 (admin-ui/cli localhost callback이 아님).
+
+
+---
+
+## Entra-ID 설정
+
+### 사전 준비
+
+AWS Console의 Cognito에서 **Domain** 정보를 확인합니다.
+
+![Cognito domain](docs/entra-id/img_1fb1293f770140569b8904480eaed6b9.png)
+
+Cognito에 Entra ID를 federation하려면 다음 세 값이 필요합니다.
+
+| 값 | Azure에서 확인 |
+|----|----------------|
+| Application (client) ID | 앱 등록 개요 |
+| Client secret | 인증서 및 비밀 |
+| Directory (tenant) ID | 앱 등록 개요 |
+
+Redirect URI에 쓸 Cognito 엔드포인트:
+
+```text
+https://<COGNITO_DOMAIN>.auth.<REGION>.amazoncognito.com/oauth2/idpresponse
+```
+
+prod 예: `terraform output -raw cognito_oauth_idpresponse_uri`
+
+### 1) Entra 관리 센터 접속
+
+[Microsoft Entra 관리 센터 - https://entra.microsoft.com/](https://entra.microsoft.com/)에 접속합니다.
+
+![Entra 관리 센터](docs/entra-id/img_c4e6addff2854c4e9c69995cc03f2274.png)
+
+### 2) 앱 등록
+
+상단의 **앱 등록**에서 **새 등록**을 선택합니다.
+
+![앱 등록 — 새 등록](docs/entra-id/img_dd05d167ff7a4e96a864b346f342401c.png)
+
+애플리케이션 이름을 입력합니다(예: **A-GW**). 지원되는 계정 유형은 **단일 테넌트**를 선택합니다.
+
+![애플리케이션 등록](docs/entra-id/img_9f35b1fa3ddf48c7badcfaa14e02956c.png)
+
+### 3) Redirect URI
+
+리디렉션 URI에서 **웹**을 선택하고 Cognito `idpresponse` URL을 입력합니다.
+
+```text
+https://<COGNITO_DOMAIN>.auth.<REGION>.amazoncognito.com/oauth2/idpresponse
+```
+
+![Redirect URI](docs/entra-id/img_9e89441fdbb34c24804010b66a9ada1c.png)
+
+**등록**을 누르면 Application ID를 확인할 수 있습니다. **Directory (tenant) ID**와 **Application (client) ID**를 복사합니다.
+
+![Overview — Client ID / Tenant ID](docs/entra-id/img_18d6eede864a4e5380bc6d110fdf8861.png)
+
+### 4) Client secret
+
+개요의 **인증서 또는 비밀 추가** → **새 클라이언트 암호**를 선택합니다.
+
+![인증서 또는 비밀 추가](docs/entra-id/img_c37005e99ec54cd985d88da4e6ea4cab.png)
+
+설명을 입력하고 추가합니다.
+
+![새 클라이언트 암호](docs/entra-id/img_7af5726cbaf9430e82106c135809f78d.png)
+
+발급 직후 표시되는 **암호 값**을 복사합니다(이후 다시 볼 수 없음).
+
+![클라이언트 암호 값](docs/entra-id/img_699693fd4d73485c9c245b30f21bc59b.png)
+
+여기까지면 Application (client) ID, Client secret, Directory (tenant) ID가 준비됩니다.
+
+### 5) 선택적 클레임 (그룹 · email)
+
+**토큰 구성** → **그룹 클레임 추가**로 그룹 정보를 토큰에 실을 수 있습니다.
+
+![토큰 구성 — 그룹 클레임](docs/entra-id/img_b09c6234e7ce4ae3b33e197794d1950d.png)
+
+**애플리케이션에 할당된 그룹**을 선택하고 추가합니다.
+
+![그룹 클레임 추가](docs/entra-id/img_5869f41d648f4278b7f2fc458d0910e0.png)
+
+**선택적 클레임**에서 액세스 토큰 형식에 **email**을 추가합니다.  
+(`*.onmicrosoft.com` managed 사용자처럼 `email` claim이 비면 Cognito가 `attributes required: [email]`로 거절합니다.)
+
+![email 선택적 클레임](docs/entra-id/img_6b3e17dd67e54987b410a1506bbdf2fa.png)
+
+> **참고:** 이 레포의 Cognito IdP attribute mapping은 기본적으로 `email` / `name` / `username←sub`만 매핑합니다. Entra **디렉터리 그룹 GUID**는 Cognito `Claude_*` 그룹으로 자동 변환되지 않습니다. 팀/관리자 그룹 SoT는 Cognito User Pool 그룹(+ Pre Token Lambda의 `Claude_AWS_Users`)입니다.
+
+
+
+---
+
+## Terraform 준비
+
+federation과 Pre Token Generation을 위해 **Cognito 모듈**과 **환경(prod/dev) wiring**을 확장했습니다. Azure App Registration([Entra-ID 설정](#entra-id-설정))이 끝난 뒤, 아래 코드가 Cognito IdP·그룹·Lambda를 한 번에 올립니다.
+
+### 수정·추가된 파일
+
+| 경로 | 역할 |
+|------|------|
+| `deployment/terraform/modules/cognito/main.tf` | Entra OIDC IdP, `effective_groups`, Pre Token Lambda + IAM, User Pool `lambda_config` V2_0, app client IdP 목록 |
+| `deployment/terraform/modules/cognito/variables.tf` | `enable_entra_federation`, `entra_*`, `enable_pre_token_generation`, `default_team_group`, … |
+| `deployment/terraform/modules/cognito/outputs.tf` | `entra_federation_enabled`, `pre_token_generation_lambda_arn`, `oauth_idpresponse_uri`, `default_team_group` |
+| `deployment/terraform/modules/cognito/lambda/pre_token_gen/handler.py` | Lambda 소스 ([아래 절](#pre-token-generation-lambda)) |
+| `deployment/terraform/environments/llm-gateway-{prod,dev}/variables.tf` | env 접두 `cognito_entra_*` / `cognito_default_team_group` 등 |
+| `deployment/terraform/environments/llm-gateway-{prod,dev}/main.tf` | `module.cognito`에 변수 전달 |
+| `deployment/terraform/environments/llm-gateway-{prod,dev}/outputs.tf` | federation / Lambda ARN / default team 출력 |
+| `terraform.tfvars(.example)` | 활성화 플래그·Azure 값(secret은 example에 placeholder만) |
+
+### 1) locals — IdP·그룹 합치기
+
+`modules/cognito/main.tf`:
+
+```hcl
+locals {
+  # secret 은 sensitive 이라 boolean 식에 넣지 않음 (output 전파 방지)
+  entra_enabled = (
+    var.enable_entra_federation
+    && var.entra_client_id != ""
+    && var.entra_oidc_issuer != ""
+  )
+  # default_team_group 이 groups 리소스에 반드시 존재하도록 합침
+  effective_groups   = distinct(concat(var.groups, [var.default_team_group]))
+  identity_providers = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
+}
+```
+
+- `entra_enabled=true`일 때만 IdP 리소스·Hosted UI의 **EntraID** 버튼이 생깁니다.
+- `Claude_AWS_Users`가 `var.groups`에 없어도 `aws_cognito_user_group`에 만들어집니다.
+
+### 2) User Pool — Pre Token trigger (V2_0)
+
+```hcl
+dynamic "lambda_config" {
+  for_each = var.enable_pre_token_generation ? [1] : []
+  content {
+    pre_token_generation_config {
+      lambda_arn     = aws_lambda_function.pre_token_gen[0].arn
+      lambda_version = "V2_0"   # claimsAndScopeOverrideDetails 형태
+    }
+  }
+}
+```
+
+`allow_admin_create_user_only = true`여도 **Entra federated 사용자는 첫 로그인 시 Cognito가 프로필을 생성**합니다(self-signup 차단과 별개).
+
+### 3) Entra OIDC Identity Provider
+
+```hcl
+resource "aws_cognito_identity_provider" "entra" {
+  count = local.entra_enabled ? 1 : 0
+
+  user_pool_id  = aws_cognito_user_pool.this.id
+  provider_name = "EntraID"
+  provider_type = "OIDC"
+
+  provider_details = {
+    client_id                 = var.entra_client_id
+    client_secret             = var.entra_client_secret
+    attributes_request_method = "GET"
+    oidc_issuer               = var.entra_oidc_issuer
+    authorize_scopes          = var.entra_authorize_scopes  # 기본 "openid email profile"
+  }
+
+  attribute_mapping = {
+    email    = "email"
+    username = "sub"
+    name     = "name"
+  }
+}
+```
+
+| Cognito 속성 | Entra claim |
+|--------------|-------------|
+| `email` | `email` |
+| `name` | `name` |
+| `username` (federated) | `sub` → Username `EntraID_<sub>` |
+
+CLI / admin-ui app client의 `supported_identity_providers`는 `local.identity_providers`를 쓰므로 federation 켜면 자동으로 `["COGNITO", "EntraID"]`가 됩니다.
+
+### 4) Pre Token Lambda 리소스
+
+```hcl
+data "archive_file" "pre_token_gen" {
+  count       = var.enable_pre_token_generation ? 1 : 0
+  type        = "zip"
+  source_file = "${path.module}/lambda/pre_token_gen/handler.py"
+  output_path = "${path.module}/lambda/pre_token_gen/handler.zip"
+}
+
+resource "aws_lambda_function" "pre_token_gen" {
+  count = var.enable_pre_token_generation ? 1 : 0
+
+  function_name    = "${var.project}-${var.environment}-cognito-pre-token"
+  handler          = "handler.handler"
+  runtime          = "python3.12"
+  filename         = data.archive_file.pre_token_gen[0].output_path
+  source_code_hash = data.archive_file.pre_token_gen[0].output_base64sha256
+  # ...
+  environment {
+    variables = {
+      OIDC_GROUP_PREFIX       = var.oidc_group_prefix
+      OIDC_DEFAULT_TEAM_GROUP = var.default_team_group
+      ADMIN_GROUP             = var.admin_group
+    }
+  }
+}
+```
+
+IAM은 `AdminAddUserToGroup` + 해당 함수 로그 그룹만 허용합니다. User Pool ARN을 Lambda policy에 직접 참조하면 **순환 의존**이 생기므로 `userpool/*`로 한정합니다.
+
+### 5) 환경(prod/dev) wiring
+
+env `variables.tf` → `module.cognito` (`main.tf`):
+
+```hcl
+# environments/llm-gateway-prod/main.tf (발췌)
+module "cognito" {
+  # ...
+  enable_entra_federation     = var.enable_cognito_entra_federation
+  entra_client_id             = var.cognito_entra_client_id
+  entra_client_secret         = var.cognito_entra_client_secret
+  entra_oidc_issuer           = var.cognito_entra_oidc_issuer
+  enable_pre_token_generation = var.enable_cognito_pre_token_generation
+  default_team_group          = var.cognito_default_team_group
+}
+```
+
+`terraform.tfvars.example`:
+
+```hcl
+enable_cognito_pre_token_generation = true
+cognito_default_team_group          = "Claude_AWS_Users"
+
+# Azure 값 준비 후 주석 해제
+# enable_cognito_entra_federation = true
+# cognito_entra_client_id         = "<AZURE_APP_CLIENT_ID>"
+# cognito_entra_client_secret     = "<AZURE_APP_CLIENT_SECRET>"
+# cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
+```
+
+유용한 output:
+
+| output | 용도 |
+|--------|------|
+| `cognito_oauth_idpresponse_uri` | Azure Redirect URI에 그대로 등록 |
+| `cognito_entra_federation_enabled` | IdP 생성 여부 |
+| `cognito_pre_token_generation_lambda_arn` | Lambda ARN |
+| `cognito_default_team_group` | Helm `OIDC_DEFAULT_TEAM_GROUP`과 맞출 이름 |
+
+### 구현 순서 (요약)
+
+1. Azure 앱 등록·secret·tenant issuer 확보 ([Entra-ID 설정](#entra-id-설정))
+2. `terraform.tfvars`에 `enable_cognito_entra_federation=true` 및 `cognito_entra_*` 채우기
+3. `enable_cognito_pre_token_generation=true`, `cognito_default_team_group="Claude_AWS_Users"`
+4. `terraform apply` (prod/dev)
+5. `terraform output -raw cognito_oauth_idpresponse_uri` → Azure Redirect URI와 일치하는지 확인
+6. Helm: `adminApi.oidc.defaultTeamGroup=Claude_AWS_Users` (Lambda 누락 시 admin-api 방어선)
+
+---
+
+## Pre Token Generation Lambda
+
+Entra federation은 신원(`email` / `name` / `sub`)만 넘기고 Cognito `Claude_*` 팀 그룹은 주지 않습니다.  
+Pre Token Generation trigger는 **id/access 토큰을 발급하기 직전**에 Cognito가 호출하는 Lambda로, 파싱 가능한 팀 그룹이 없으면 기본 팀 `Claude_AWS_Users`를 토큰(및 멤버십)에 넣습니다.
+
+### 파일·배포 위치
+
+| 구분 | 경로 / 이름 |
+|------|-------------|
+| 소스 | [`deployment/terraform/modules/cognito/lambda/pre_token_gen/handler.py`](./deployment/terraform/modules/cognito/lambda/pre_token_gen/handler.py) |
+| 패키징 | 같은 디렉터리 `handler.zip` (`archive_file`이 `handler.py`만 zip) |
+| Terraform | `modules/cognito/main.tf` — `aws_lambda_function.pre_token_gen`, User Pool `lambda_config.pre_token_generation_config` **V2_0** |
+| 함수명 (prod) | `llm-gateway-prod-cognito-pre-token` |
+| 핸들러 | `handler.handler` (runtime `python3.12`) |
+| 로그 | `/aws/lambda/llm-gateway-prod-cognito-pre-token` |
+
+환경 변수 (Terraform이 주입):
+
+| 변수 | 기본값 | 역할 |
+|------|--------|------|
+| `OIDC_GROUP_PREFIX` | `Claude_` | 팀 그룹 판별 prefix |
+| `OIDC_DEFAULT_TEAM_GROUP` | `Claude_AWS_Users` | 팀 그룹 없을 때 주입할 이름 |
+| `ADMIN_GROUP` | `ClaudeAdmin` | 예약(팀 판별에는 미사용 — `ClaudeAdmin`만으로는 팀으로 안 침) |
+
+IAM: `cognito-idp:AdminAddUserToGroup` + CloudWatch Logs.
+
+### 처리 흐름
+
+```text
+Cognito Hosted UI / token endpoint
+        │  인증 성공 (Entra federated 포함)
+        ▼
+Pre Token Generation (V2_0)  →  Lambda handler(event)
+        │
+        ├─ CloudWatch: pre_token.event_in  (전체 event JSON)
+        ├─ groups = request.groupConfiguration.groupsToOverride
+        │            (없으면 request.claims["cognito:groups"])
+        │
+        ├─ 팀 그룹 있음?  (Claude_<team> 또는 Claude_<dept>_<team>)
+        │     YES → 그대로 return  (pre_token.team_group_present)
+        │     NO  → groups + DEFAULT_TEAM_GROUP
+        │            AdminAddUserToGroup(best-effort)
+        │            response.claimsAndScopeOverrideDetails
+        │              .groupOverrideDetails.groupsToOverride = out
+        │
+        └─ CloudWatch: pre_token.event_out
+                ▼
+Cognito가 id_token / access_token 발급  (cognito:groups = override 반영)
+```
+
+중요: 이 단계에는 **JWT 원문이 없습니다.** Cognito가 넘기는 것은 trigger **event JSON**이고, JWT는 Lambda 반환 이후에 만들어집니다. gateway DB(`auth.users`)에도 쓰지 않습니다 — 프로비저닝은 `POST /v1/auth/exchange` 책임입니다.
+
+### Cognito가 넘기는 주요 값 (event)
+
+실제 Entra 로그인 시 CloudWatch `pre_token.event_in`에 남는 형태(요약):
+
+```json
+{
+  "version": "2",
+  "triggerSource": "TokenGeneration_HostedAuth",
+  "region": "ap-northeast-2",
+  "userPoolId": "ap-northeast-2_hFimiyp7i",
+  "userName": "EntraID_<entra-oid>",
+  "callerContext": {
+    "clientId": "<cli-또는-admin-ui-app-client-id>"
+  },
+  "request": {
+    "userAttributes": {
+      "sub": "<cognito-user-uuid>",
+      "email": "user@example.com",
+      "name": "Display Name",
+      "email_verified": "false",
+      "cognito:user_status": "EXTERNAL_PROVIDER",
+      "identities": "[{\"providerName\":\"EntraID\",\"providerType\":\"OIDC\",...}]"
+    },
+    "groupConfiguration": {
+      "groupsToOverride": [
+        "ap-northeast-2_hFimiyp7i_EntraID"
+      ],
+      "iamRolesToOverride": [],
+      "preferredRole": null
+    },
+    "scopes": ["openid", "profile", "email"]
+  },
+  "response": {
+    "claimsAndScopeOverrideDetails": null
+  }
+}
+```
+
+| 필드 | 용도 |
+|------|------|
+| `userPoolId` / `userName` | `AdminAddUserToGroup` 대상 |
+| `request.userAttributes` | 신원(로깅·디버그). 그룹 판별에는 쓰지 않음 |
+| `request.groupConfiguration.groupsToOverride` | **현재 Cognito 멤버십 기반 그룹 목록** (Lambda가 읽고/덮어씀) |
+| `callerContext.clientId` | 어느 app client로 로그인했는지 |
+| `response` | V2_0에서 `claimsAndScopeOverrideDetails.groupOverrideDetails`에 override 기록 |
+
+첫 Entra 로그인 직후 `groupsToOverride`는 보통 IdP 자동 그룹 `{poolId}_EntraID`만 있습니다. 콘솔에서 `ClaudeAdmin` / `Claude_AWS-AI-Specialist`를 붙이면 이후 호출에 함께 실립니다.
+
+### 핵심 로직 (코드)
+
+팀 그룹 판별 — admin-api `OIDCService._parse_group`와 동일한 규칙(`Claude_` + 세그먼트 1~2개). `ClaudeAdmin`은 prefix 불일치로 **팀이 아님**:
+
+```python
+GROUP_PREFIX = os.environ.get("OIDC_GROUP_PREFIX", "Claude_")
+DEFAULT_TEAM_GROUP = os.environ.get("OIDC_DEFAULT_TEAM_GROUP", "Claude_AWS_Users")
+
+def _is_team_group(name: str) -> bool:
+    if not name.startswith(GROUP_PREFIX):
+        return False
+    tail = name[len(GROUP_PREFIX):]
+    parts = tail.split("_")
+    if len(parts) == 1:
+        return bool(parts[0])               # Claude_<team>
+    if len(parts) == 2:
+        return bool(parts[0] and parts[1])  # Claude_<dept>_<team>
+    return False
+```
+
+- `Claude_AWS_Users` → `AWS_Users` → `["AWS", "Users"]` → 팀으로 인정  
+- `ClaudeAdmin` → `Claude_` prefix 아님 → 팀 아님  
+
+handler 요약:
+
+```python
+def handler(event, context):
+    _log_event("event_in", event)
+    groups = _current_groups(event)          # groupConfiguration.groupsToOverride
+    if any(_is_team_group(g) for g in groups):
+        logger.info("pre_token.team_group_present groups=%s", groups)
+        _log_event("event_out", event)
+        return event                         # override 없이 통과
+
+    out = [g for g in groups if g != DEFAULT_TEAM_GROUP]
+    out.append(DEFAULT_TEAM_GROUP)
+    _ensure_cognito_membership(              # best-effort: AdminAddUserToGroup
+        event["userPoolId"], event["userName"], DEFAULT_TEAM_GROUP
+    )
+    logger.info("pre_token.injected_default_team from=%s to=%s", groups, out)
+    result = _set_groups_override(event, out)  # V2_0 response에 groupsToOverride
+    _log_event("event_out", result)
+    return result
+```
+
+V2_0 override 기록 위치:
+
+```python
+event["response"]["claimsAndScopeOverrideDetails"]["groupOverrideDetails"] = {
+    "groupsToOverride": ["…_EntraID", "Claude_AWS_Users"],
+    "iamRolesToOverride": [],
+    "preferredRole": None,
+}
+```
+
+### 동작 예시
+
+| 입력 `groupsToOverride` | 결과 |
+|-------------------------|------|
+| `["…_EntraID"]` | `["…_EntraID", "Claude_AWS_Users"]` 주입 + 멤버십 추가 |
+| `["…_EntraID", "Claude_AWS_Users"]` | 변경 없음 (`team_group_present`) |
+| `["ClaudeAdmin", "…_EntraID"]` | Admin만으로는 팀 아님 → `Claude_AWS_Users` 추가 |
+| `["ClaudeAdmin", "Claude_AWS-AI-Specialist", "…_EntraID"]` | 팀 있음 → 변경 없음 |
+
+CloudWatch에서 확인:
+
+```bash
+aws logs filter-log-events \
+  --log-group-name /aws/lambda/llm-gateway-prod-cognito-pre-token \
+  --filter-pattern 'pre_token' \
+  --start-time $(($(date +%s)*1000 - 3600000))
+```
+
+`pre_token.event_in` / `pre_token.event_out`에 전체 event JSON이, `injected_default_team` / `team_group_present`에 그룹 전후가 남습니다.
+
+---
+
+## Cognito / Terraform 연결
+
+Azure에서 복사한 값을 env tfvars에 넣고 apply합니다.
+
+```hcl
+enable_cognito_entra_federation = true
+cognito_entra_client_id         = "<AZURE_APP_CLIENT_ID>"
+cognito_entra_client_secret     = "<AZURE_APP_CLIENT_SECRET>"
+cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
+
+enable_cognito_pre_token_generation = true
+cognito_default_team_group          = "Claude_AWS_Users"
+```
+
+```bash
+cd deployment/terraform/environments/llm-gateway-prod
+terraform apply
+terraform output -raw cognito_oauth_idpresponse_uri
+```
+
+모듈 쪽 IdP·Lambda 구현 상세는 [Terraform 준비](#terraform-준비)를 참고합니다.
+
+| 항목 | 값 |
+|------|-----|
+| provider_name | `EntraID` |
+| provider_type | `OIDC` |
+| attribute_mapping | `email←email`, `name←name`, `username←sub` |
+| authorize_scopes | `openid email profile` |
+
+---
+
+## 클레임·그룹 주의사항
+
+| 주제 | 동작 |
+|------|------|
+| Entra 조직명 / tenant display name | Cognito 매핑에 없어 토큰에 안 옴 |
+| Entra directory groups | 선택적 그룹 클레임을 켜도 Cognito `Claude_*`로 자동 매핑되지 않음 |
+| Cognito IdP 자동 그룹 | `{userPoolId}_EntraID` |
+| 팀 그룹 없을 때 | Pre Token Lambda가 `Claude_AWS_Users` 주입 |
+| email 필수 | User Pool `email` required — Entra에 mail/email claim 필요 |
+| Admin UI 최초 로그인 | Cognito 성공만으로는 DB 미등록 → **gateway-cli v2** `login`(exchange) 선행 |
+
+---
+
+## 검증
+
+1. Cognito Hosted UI → **EntraID**로 로그인
+2. Pre Token Lambda 로그에 `pre_token.event_in` / groups 확인
+3. `gateway-cli login` → `/v1/auth/exchange` 200 → `auth.users`에 `sso_subject=sub` 생성
+4. Admin UI: `https://admin.my-agentic-ai.click/api/auth/login` → EntraID
+
+관련: [README — Entra-Id Federation](./README.md#entra-id-federation), [installation-log.md](./installation-log.md) §8, [gateway-cli v2 설치](./README.md#gateway-cli-v2의-설치).

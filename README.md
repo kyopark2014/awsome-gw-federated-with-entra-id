@@ -152,6 +152,7 @@ Azure App Registration: Web Redirect URI에 Cognito `.../oauth2/idpresponse`를 
 
 #### 문서·로그
 
+- **Entra 앱 등록(스크린샷 포함):** [entra-id-federation.md](./entra-id-federation.md) — vault [Azure Entra-ID](https://vault.my-agentic-ai.click/?note=Project%2FAWSome+AI+Gateway%2FEntra+ID%2FAzure+Entra-ID.md) 기준
 - 상세 설계: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](./deployment/docs/eks-fargate/10-entra-cognito-federation.md)
 - Admin UI SSO(HTTPS): [07-cognito-onboarding.md](./deployment/docs/eks-fargate/07-cognito-onboarding.md) §7
 - 적용 절차·트러블슈팅: 아래 [Entra-ID Federation](#entra-id-federation) (§1–§6)
