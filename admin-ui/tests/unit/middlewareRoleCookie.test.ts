@@ -200,6 +200,32 @@ describe('logout — admin_role 도 지운다', () => {
       if (secure) expect(jar[name]).toMatch(/Secure/i);
       else expect(jar[name]).not.toMatch(/Secure/i);
     }
+    // Cognito logout URL 이 없어도 다음 authorize 가 prompt=login 을 쓰도록 플래그를 남긴다.
+    expect(jar.oidc_force_login).toMatch(/oidc_force_login=1/);
+    expect(jar.oidc_force_login).toMatch(/Max-Age=600/);
+  });
+
+  it('OIDC_LOGOUT_URL 이 있으면 Cognito /logout 으로 보낸다', async () => {
+    vi.stubEnv('OIDC_LOGOUT_URL', 'https://auth.example.com/logout');
+    vi.stubEnv('OIDC_CLIENT_ID', 'admin-ui-client');
+    vi.stubEnv('OIDC_LOGOUT_REDIRECT_URI', 'https://admin.example.com/');
+
+    const res = await logoutPOST(
+      new NextRequest('http://admin.test/api/auth/logout', {
+        method: 'POST',
+        headers: { 'x-forwarded-proto': 'https', host: 'admin.test' },
+      }),
+    );
+
+    expect(res.status).toBe(303);
+    const loc = res.headers.get('location') ?? '';
+    expect(loc).toContain('https://auth.example.com/logout');
+    expect(loc).toContain('client_id=admin-ui-client');
+    expect(loc).toContain('logout_uri=https%3A%2F%2Fadmin.example.com%2F');
+    const jar = setCookies(res);
+    expect(jar.admin_jwt).toMatch(/Max-Age=0/);
+    expect(jar.admin_role).toMatch(/Max-Age=0/);
+    expect(jar.oidc_force_login).toMatch(/oidc_force_login=1/);
   });
 });
 

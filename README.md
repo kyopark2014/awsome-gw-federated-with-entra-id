@@ -2,7 +2,6 @@
 
 이 repo는 [awsome-ai-gateway](https://github.com/aws-samples/sample-agentic-ai-acceleration-kr/tree/main/projects/awsome-ai-gateway)로 부터 가져와서 Entra-ID로 Federation하는것을 구현하고 설명합니다.
 
-
 ## 설치전 설정
 
 ### 본문 확인을 위한 로깅 설정
@@ -113,14 +112,14 @@ kubectl -n llm-gateway exec deploy/llm-gateway-gateway-proxy -- \
 
 ### Entra-Id Federation
 
-**Microsoft Entra ID → Cognito OIDC IdP → Pre Token Generation → admin-api** 경로를 사용합니다. 최종 사용자에게 발급·교환되는 토큰은 여전히 **Cognito `id_token`** 입니다.
+**Microsoft Entra ID → Cognito OIDC IdP → Pre Token Generation → admin-api** 경로를 사용합니다. 최종 사용자에게 발급·교환되는 토큰은 여전히 **Cognito** `id_token` 입니다.
 
 #### 흐름
 
 1. gateway-cli / Admin UI가 Cognito Hosted UI로 authorize
 2. Hosted UI에서 **EntraID** IdP 선택 → Azure AD 로그인
 3. Cognito가 federated 사용자를 생성(또는 연결)하고 Pre Token Generation Lambda 호출
-4. 토큰에 `Claude_*` 팀 그룹이 없으면 **`Claude_AWS_Users`** 주입 (부서 `AWS` / 팀 `Users`)
+4. 토큰에 `Claude_*` 팀 그룹이 없으면 `Claude_AWS_Users` 주입 (부서 `AWS` / 팀 `Users`)
 5. `POST /v1/auth/exchange` → `cognito:groups`로 팀 매핑 후 Virtual Key 발급
 
 #### Terraform (Cognito 모듈)
@@ -214,7 +213,7 @@ Admin UI 브라우저 로그인은 Entra client id와 별개입니다. Cognito *
 
 Cognito는 **localhost가 아니면 HTTPS 콜백만** 등록합니다. 설치 직후 Admin UI가 HTTP ALB DNS만 노출된 상태에서는 `cognito_admin_ui_callback_urls`에 `http://k8s-…elb.amazonaws.com/…`를 넣어도 Terraform 검증에서 막힙니다. 따라서 Admin UI(및 Admin API·Gateway)에 **HTTPS 도메인을 먼저 할당**한 뒤 콜백 URL을 등록합니다.
 
-이 배포에서는 **`my-agentic-ai.click`** 하위 도메인을 사용합니다.
+이 배포에서는 `my-agentic-ai.click` 하위 도메인을 사용합니다.
 
 | 서비스 | URL |
 |--------|-----|
@@ -248,7 +247,7 @@ ACM은 gateway 계정(`262976740991`)에서 발급하고, 검증 CNAME은 stock 
 ### 3) 최초 사용자 프로비저닝 (Admin UI `user_not_provisioned`)
 
 Admin UI SSO는 Cognito/Entra 로그인만으로 **gateway DB에 사용자를 만들지 않습니다.**  
-Admin UI는 `GET /admin/me`에서 `auth.users.sso_subject`를 id_token **`sub`로만** 조회합니다(email 아님).
+Admin UI는 `GET /admin/me`에서 `auth.users.sso_subject`를 id_token `sub`**로만** 조회합니다(email 아님).
 
 브라우저에서 바로 Admin UI에 들어가면:
 
@@ -345,6 +344,238 @@ kubectl -n llm-gateway logs -l app.kubernetes.io/component=admin-api --tail=100 
 # subject=<토큰 sub UUID>  email=...
 ```
 
+## 사용자 설정
+
+### gateway-cli v2의 설치
+
+**gateway-cli v2**는 `login` 직후 id_token으로 `/v1/auth/exchange`까지 수행합니다. 즉 §3의 “CLI로 한 번 프로비저닝”이 `gateway-cli login` 한 번에 끝납니다. Entra federation을 쓰는 Admin UI / Claude Code 온보딩에는 v2가 필요합니다.
+
+**설치 (macOS / 이 워크스테이션).** Python 3.11+, [`uv`](https://github.com/astral-sh/uv) 권장.
+
+```bash
+# repo 루트 기준
+CLI_SRC=installer/packaging/entrypoints/gateway-cli-v2
+
+# prod Entra Cognito 엔드포인트를 bake (gitignore — 빌드/로컬 설치용)
+# terraform output: cognito_issuer_url, cognito_client_id
+cat > "$CLI_SRC/src/cli/_site_config.py" <<'EOF'
+GATEWAY_URL = "https://llm.my-agentic-ai.click"
+ADMIN_API_URL = "https://admin-api.my-agentic-ai.click"
+OIDC_ISSUER_URL = "https://cognito-idp.ap-northeast-2.amazonaws.com/<USER_POOL_ID>"
+OIDC_CLIENT_ID = "<cognito_cli_client_id>"
+CA_BUNDLE = ""
+EOF
+
+# 구버전 제거 후 v2 설치 (명령 이름은 그대로 gateway-cli)
+uv tool uninstall gateway-cli 2>/dev/null || true
+uv tool install --force --from "$CLI_SRC" gateway-cli-v2
+
+gateway-cli version
+gateway-cli login --help
+# help 본문에 "exchanges the id_token for a Virtual Key" 가 있으면 v2
+```
+
+bake 값이 비어 있으면 설치 후 env로 넘겨도 됩니다.
+
+```bash
+export GATEWAY_CLI_OIDC_ISSUER_URL="https://cognito-idp.ap-northeast-2.amazonaws.com/<USER_POOL_ID>"
+export GATEWAY_CLI_OIDC_CLIENT_ID="<cognito_cli_client_id>"
+export GATEWAY_CLI_GATEWAY_URL="https://admin-api.my-agentic-ai.click"
+# 또는 ADMIN_API_URL
+```
+
+**사용.**
+
+```bash
+gateway-cli login    # Hosted UI → EntraID → 토큰 저장 + exchange(DB 프로비저닝 + VK)
+```
+
+성공 후 Admin UI는 callback URL이 아니라 login부터 다시 엽니다.
+
+```text
+https://admin.my-agentic-ai.click/api/auth/login
+```
+
+> wheel/PyInstaller 배포 빌드는 `installer/packaging/entrypoints/gateway-cli-v2/README.md` 와 `installer/packaging/` 문서를 참고합니다. 로컬 개발·운영자 워크스테이션은 위 `uv tool install`이면 충분합니다.
+
 ## 정리
 
+### Agent의 등록 및 활용
+
+Agent(예: agentic-work)는 Entra-ID 계정이 없으므로 Hosted UI federation 대신 Cognito에 **수동 사용자**로 등록하고 Virtual Key(VK)를 발급합니다. 저장소 루트의 `./add_agent.sh`를 사용합니다 (`config.json` 필요).
+
+**사용법**
+
+```bash
+./add_agent.sh <agent-name>                         # 그룹 생략 → Claude_<name> 생성·배정 + VK
+./add_agent.sh <agent-name> --group Claude_<Dept>_<Team>
+./add_agent.sh <agent-name> --group <Team>          # → Claude_<Team> (이름에 _ 금지)
+./add_agent.sh --list-groups
+```
+
+- 이름에 `@`가 없으면 `{name}@agents.local`로 Cognito 사용자를 만듭니다.
+- 그룹명에 `_`가 있으면 **접두사 포함 전체 이름**(`Claude_AWS_Agents`)을 주세요. `AWS_Agents`처럼 쓰면 부서/팀 해석이 모호해 거부됩니다.
+- 기존 agent + 같은 그룹 → VK만 재발급. 그룹이 다르면 기존 `Claude_*` 팀 그룹을 갈아끼운 뒤 VK 발급.
+
+**잘못된 예 (underscore만 있는 그룹명)**
+
+```bash
+./add_agent.sh agentic-work --group AWS_Agents
+# [add_agent:err] 팀명에 underscore(_) 가 있으면 Claude_dept_team 형식으로 해석됩니다.
+#   부서+팀: Claude_AWS_Users 처럼 접두사 포함 전체 이름을 주세요
+```
+
+**정상 예 (부서 AWS / 팀 Agents)**
+
+```bash
+./add_agent.sh agentic-work --group Claude_AWS_Agents
+```
+
+실행 결과 예:
+
+```text
+[add_agent] agent=agentic-work@agents.local group=Claude_AWS_Agents
+[add_agent] 팀 그룹 생성: Claude_AWS_Agents
+[add_agent] Cognito agent 사용자 생성 중...
+[add_agent] 영구 비밀번호 설정...
+[add_agent] 팀 그룹 배정: Claude_AWS_Agents
+[add_agent] agent 생성 완료
+[add_agent] UserStatus=CONFIRMED cognito_groups=Claude_AWS_Agents
+[add_agent] USER_PASSWORD_AUTH 로 id_token 요청...
+[add_agent] POST https://admin-api.my-agentic-ai.click/v1/auth/exchange
+[add_agent] Virtual Key 발급 완료 (1인 1키 — 이전 ACTIVE 키는 만료될 수 있음)
+
+  action:        create
+  agent:         agentic-work@agents.local
+  group:         Claude_AWS_Agents
+  password:      Ag_…!          # 스크립트가 출력한 영구 비밀번호
+  virtual_key:   vk-…           # Agent에 넣을 Key
+```
+
+**Agent(agentic-work 등)에 넣을 값**
+
+| 필드 | 값 |
+|------|-----|
+| URL | `https://llm.my-agentic-ai.click` (`ANTHROPIC_BASE_URL`, admin-api 아님) |
+| Key | 출력된 `virtual_key` (`vk-…`) |
+
+```bash
+export ANTHROPIC_BASE_URL="https://llm.my-agentic-ai.click"
+export VIRTUAL_KEY='vk-…'
+```
+
+재발급:
+
+```bash
+./add_agent.sh agentic-work@agents.local --group Claude_AWS_Agents
+# 또는
+./add_apiKey.sh agentic-work@agents.local --password '<출력된-password>'
+```
+
+> exchange 시 DB 사용자/팀이 자동 반영됩니다. 팀 예산이 꺼져 있으면 추론이 **429**이므로 Admin UI → Budgets에서 `AWS` / `Agents` 팀을 활성화하세요. VK TTL은 Helm `vkTtlHours`(현재 4320h)를 따릅니다.
+
+**agentic-work에 키를 넣을 때 (운영 함정)**
+
+agentic-work는 게이트웨이 키를 여러 곳에 둡니다. UI 모달에만 넣고 끝나면 **채팅이 다른 키를 쓰는** 경우가 있습니다.
+
+| 위치 | 역할 |
+|------|------|
+| LLM Gateway 모달 → `config.json` / Secrets Manager `agentic-work/llm-gateway-key` | 공유 fallback 키 |
+| ECS 태스크 env `LLM_GATEWAY_KEY` | **config보다 우선**. SM을 바꿔도 재배포 전까지 옛 env가 남을 수 있음 |
+| `litellm/virtual_key.json` (유저별 캐시) | email 로그인 시 **공유 키를 덮어씀**. 죽은 `vk-…`가 있으면 모달 갱신과 무관하게 401 |
+
+실측: 옛 공유 키·유저 캐시 키는 `GET /v1/models` → **401**, `add_agent.sh`로 받은 새 키만 **200**.  
+키를 바꾼 뒤에는 (1) SM 갱신 (2) 유저 캐시 교체/삭제 (3) ECS `force-new-deployment`까지 하는 것이 안전합니다. agentic-work UI가 `"답변을 찾지 못하였습니다."`만 보여 줘도, AgentCore 로그에는 `401 Unauthorized` / `PermissionDenied`가 남습니다.
+
+### Bedrock 모델 허용 (Claude 5 / GPT-6 등) — IAM이 두 번째 게이트
+
+모델 alias는 DB(`model.model_aliases`)에 이미 있을 수 있습니다. Admin UI / 마이그레이션 / [`add_model.sh`](add_model.sh)로 등록해도, **gateway-proxy IRSA**의 `bedrock:InvokeModel*` 리소스 목록에 foundation-model ARN이 없으면 호출이 조용히 실패합니다.
+
+**증상**
+
+- VK·`/v1/models`는 정상(200)
+- `claude-sonnet-4-6` 등은 200
+- `claude-sonnet-5` / `claude-opus-5-5` 등은 **403**  
+  `AccessDeniedException: … bedrock:InvokeModel … foundation-model/anthropic.claude-…`
+- agentic-work UI: 다시 `"답변을 찾지 못하였습니다."` (예외를 일반 문구로 숨김)
+
+**원인 (이 배포에서 확인한 것)**
+
+구 `terraform.tfvars`는 Claude **4.x** regional ARN과 리전 공란 ARN만 허용했습니다.
+
+```text
+arn:aws:bedrock:ap-northeast-2::foundation-model/anthropic.claude-*-4-*
+arn:aws:bedrock:::foundation-model/anthropic.*          # 리전 칸이 비어 있음
+```
+
+`global.anthropic.claude-sonnet-5` 같은 CRIS 호출은 실제 추론 리전(예: `us-east-1`)의  
+`arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-5` 를 검사합니다.  
+리전 공란(`:::`) 패턴은 이와 **매칭되지 않아** Claude 5/5.5/Fable이 AccessDenied가 됩니다.  
+(프로파일 줄 `global.anthropic.claude-*`만으로는 부족 — foundation 쪽도 열려야 함.)
+
+**수정 (awsome-ai-gateway와 동일 계열)**
+
+`deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` 의 `bedrock_allowed_model_arns`:
+
+```hcl
+bedrock_allowed_model_arns = [
+  # Claude — 리전 `*` (global CRIS 실행 리전 매칭). 세대(4/5/5.5/Fable)를 ARN에 박지 않음
+  "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+  "arn:aws:bedrock:*::inference-profile/global.anthropic.claude-*",
+  "arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-*",
+  "arn:aws:bedrock:ap-northeast-2::inference-profile/apac.anthropic.claude-*",
+  # GPT-5.6 / GPT-6 bedrock-runtime (+ OpenAI 호환 project/default)
+  "arn:aws:bedrock:*::foundation-model/openai.gpt-5.6-*",
+  "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-5.6-*",
+  "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-5.6-*",
+  "arn:aws:bedrock:*::foundation-model/openai.gpt-6-*",
+  "arn:aws:bedrock:*::foundation-model/openai.gpt-6.1-*",
+  "arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-*",
+  "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6-*",
+  "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6.1-*",
+  "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6.2-*",
+  "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6-*",
+  "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6.1-*",
+  "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6.2-*",
+  "arn:aws:bedrock:*:*:project/default",
+]
+```
+
+적용:
+
+```bash
+cd deployment/terraform/environments/llm-gateway-prod
+terraform plan -target=module.irsa
+terraform apply -target=module.irsa
+```
+
+정책 `llm-gateway-prod-gateway-proxy-bedrock`이 갱신되면 파드 재시작 없이도 보통 즉시 반영됩니다.
+
+**검증 예**
+
+```bash
+# VK = add_agent.sh 가 준 virtual_key
+curl -sS https://llm.my-agentic-ai.click/v1/messages \
+  -H "Authorization: Bearer $VIRTUAL_KEY" \
+  -H "Content-Type: application/json" \
+  -H "anthropic-version: 2023-06-01" \
+  -d '{"model":"claude-sonnet-5","max_tokens":16,"messages":[{"role":"user","content":"ping"}]}'
+# → HTTP 200
+```
+
+| alias | IAM 수정 후 |
+|-------|-------------|
+| `claude-sonnet-5`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | 200 |
+| `claude-sonnet-4-6` | 200 (기존에도 가능) |
+| `claude-fable-5` | IAM OK여도 계정의 Bedrock data retention이 `aws_review`가 아니면 400 |
+
+DB에 alias가 없을 때만 [`add_model.sh`](add_model.sh)로 등록합니다. **alias만 추가하고 IAM을 안 바꾸면 Claude 5는 계속 403**입니다.  
+`add_model.sh`는 ClaudeAdmin id_token이 필요합니다 (`--email` + `--password` 또는 `gateway-cli login` 후 `--token-file`).
+
+### 참고 자료
+
+- Cognito ↔ Entra federation: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](deployment/docs/eks-fargate/10-entra-cognito-federation.md)
+- 설치 기록: [installation-log.md](installation-log.md)
+- Agent: [`add_agent.sh`](add_agent.sh), VK 재발급: [`add_apiKey.sh`](add_apiKey.sh), 모델 alias: [`add_model.sh`](add_model.sh)
+- IRSA 모델 ARN: `deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` → `bedrock_allowed_model_arns`
 

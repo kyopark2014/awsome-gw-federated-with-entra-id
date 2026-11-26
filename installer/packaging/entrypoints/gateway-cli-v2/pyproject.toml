@@ -16,6 +16,12 @@ packages = [
     { include = "statusline",      from = "src" },
 ]
 
+# _site_config.py is gitignored (build inject) but must ship in local/prod wheels
+# when present so baked OIDC/gateway defaults survive `uv tool install`.
+include = [
+    { path = "src/cli/_site_config.py", format = ["sdist", "wheel"] },
+]
+
 [tool.poetry.dependencies]
 python    = ">=3.11,<4.0"
 click     = ">=8.1"

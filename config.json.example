@@ -1,0 +1,12 @@
+{
+  "aws_region": "ap-northeast-2",
+  "user_pool_id": "<COGNITO_USER_POOL_ID>",
+  "oidc_client_id": "<COGNITO_CLI_CLIENT_ID>",
+  "oidc_issuer_url": "https://cognito-idp.ap-northeast-2.amazonaws.com/<COGNITO_USER_POOL_ID>",
+  "admin_api_url": "https://admin-api.example.com",
+  "anthropic_base_url": "https://llm.example.com",
+  "default_team_group": "Claude_AWS_Users",
+  "admin_group": "ClaudeAdmin",
+  "oidc_group_prefix": "Claude_",
+  "gateway_cli_tokens": "~/.gateway-cli/oidc-tokens.json"
+}

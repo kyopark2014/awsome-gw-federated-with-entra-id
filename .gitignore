@@ -1,0 +1,15 @@
+# Local gateway CLI config (real pool/client IDs)
+config.json
+
+# Dependencies
+admin-ui/node_modules/
+**/node_modules/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Local scratch
+entra-id-federation.md

@@ -11,6 +11,7 @@ ClaudeAdmin alone does not count as a team group.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any
@@ -20,6 +21,17 @@ from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+
+def _log_event(label: str, event: dict[str, Any]) -> None:
+    """Emit full Cognito Pre Token event JSON for CloudWatch inspection."""
+    try:
+        payload = json.dumps(event, ensure_ascii=False, default=str, separators=(",", ":"))
+    except (TypeError, ValueError) as e:
+        logger.warning("pre_token.%s_serialize_failed error=%s event_repr=%r", label, e, event)
+        return
+    # CloudWatch single-event limit is ~256KB; Cognito trigger payloads are small.
+    logger.info("pre_token.%s %s", label, payload)
 
 GROUP_PREFIX = os.environ.get("OIDC_GROUP_PREFIX", "Claude_")
 DEFAULT_TEAM_GROUP = os.environ.get("OIDC_DEFAULT_TEAM_GROUP", "Claude_AWS_Users")
@@ -106,11 +118,14 @@ def _set_groups_override(event: dict[str, Any], groups: list[str]) -> dict[str, 
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    _log_event("event_in", event)
+
     groups = _current_groups(event)
     has_team = any(_is_team_group(g) for g in groups)
 
     if has_team:
         logger.info("pre_token.team_group_present groups=%s", groups)
+        _log_event("event_out", event)
         return event
 
     # Preserve non-team groups (e.g. ClaudeAdmin) and append default team group.
@@ -127,4 +142,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         groups,
         out,
     )
-    return _set_groups_override(event, out)
+    result = _set_groups_override(event, out)
+    _log_event("event_out", result)
+    return result

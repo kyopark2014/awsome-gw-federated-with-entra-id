@@ -165,9 +165,9 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "<Admin UI URL>/api/aut
 
 ### 2.5 세션과 로그아웃
 
-- **로그아웃**: 헤더의 **로그아웃** 버튼을 누릅니다. 세션 쿠키가 지워지고 로그인 진입점으로 돌아갑니다.
+- **로그아웃**: 헤더의 **로그아웃** 버튼을 누릅니다. 세션 쿠키가 지워집니다. `OIDC_LOGOUT_URL`이 설정돼 있으면 Cognito Hosted UI `/logout`으로도 리다이렉트되어 IdP 세션까지 종료합니다. 설정이 없으면 다음 로그인에 `prompt=login`을 붙여 재인증을 강제합니다.
 - **세션 만료**: dev 로그인은 24시간, SSO는 IdP 토큰 수명입니다(기본 1시간, Cognito는 terraform 변수 `cognito_admin_ui_token_validity_hours`로 1~12시간). 만료된 뒤 페이지를 열면 로그인으로 돌아갑니다.
-- **SSO에서 다른 계정으로 로그인**: Admin UI에서 로그아웃해도 IdP의 로그인 세션은 남아 있습니다. 그동안 Admin UI를 다시 열면 패스워드를 묻지 않고 같은 계정으로 들어옵니다. 계정을 바꾸려면 IdP에서도 로그아웃합니다. Cognito는 다음 주소를 엽니다. `logout_uri`에는 app client에 등록한 로그아웃 URL(`cognito_admin_ui_logout_urls`)을 넣습니다.
+- **SSO에서 다른 계정으로 로그인**: Admin UI 로그아웃이 Cognito 세션까지 끊으면 다음 로그인에서 계정 선택/재인증 화면이 나옵니다. Cognito logout이 동작하지 않는 환경에서는 아래 URL을 직접 열 수 있습니다. `logout_uri`에는 app client에 등록한 로그아웃 URL(`cognito_admin_ui_logout_urls`)을 넣습니다.
 
   ```
   https://<domain>.auth.<region>.amazoncognito.com/logout?client_id=<관리 콘솔 client id>&logout_uri=<등록한 로그아웃 URL>
