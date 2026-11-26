@@ -355,6 +355,7 @@ adminApi:
     groupsClaim: "cognito:groups"
     groupPrefix: "Claude_"
     rejectUnmatchedGroups: true
+    defaultTeamGroup: "Claude_AWS_Users"
     requiredGroup: ""
     vkTtlHours: 1
 

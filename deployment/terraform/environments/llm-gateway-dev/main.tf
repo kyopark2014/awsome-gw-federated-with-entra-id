@@ -237,6 +237,13 @@ module "cognito" {
   admin_ui_logout_urls          = var.cognito_admin_ui_logout_urls
   admin_ui_token_validity_hours = var.cognito_admin_ui_token_validity_hours
 
+  enable_entra_federation      = var.enable_cognito_entra_federation
+  entra_client_id              = var.cognito_entra_client_id
+  entra_client_secret          = var.cognito_entra_client_secret
+  entra_oidc_issuer            = var.cognito_entra_oidc_issuer
+  enable_pre_token_generation  = var.enable_cognito_pre_token_generation
+  default_team_group           = var.cognito_default_team_group
+
   tags = var.tags
 }
 

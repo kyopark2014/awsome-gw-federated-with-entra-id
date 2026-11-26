@@ -25,13 +25,13 @@ global:
     cost-center: platform-ai
   # CHANGE_ME (account): 본인 AWS 계정의 ECR registry. terraform output ecr_registry 또는
   # `aws ecr describe-repositories --query 'repositories[0].repositoryUri' | cut -d/ -f1` 로 확인.
-  imageRegistry: "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com"
+  imageRegistry: "262976740991.dkr.ecr.ap-northeast-2.amazonaws.com"
 
 database:
   enabled: false
   external:
     # CHANGE_ME (terraform output): RDS Proxy endpoint. terraform output -raw rds_proxy_endpoint
-    host: "llm-gateway-prod.proxy-xxx.ap-northeast-2.rds.amazonaws.com"
+    host: "llm-gateway-prod.proxy-cv0yiyge2bwv.ap-northeast-2.rds.amazonaws.com"
     port: 5432
     name: "gateway"
     user: "gateway"
@@ -49,7 +49,7 @@ database:
     # 증명했다(rev83 통과). 이름은 describe-db-clusters 의 MasterUserSecret.SecretArn.
     # ⚠️ external-secrets IRSA 정책에 secret:rds!cluster-* 읽기 권한이 필요
     #    (terraform modules/irsa/main.tf 에 이미 선언 — 라이브 정책 v2 로 반영).
-    masterPasswordRemoteKey: "rds!cluster-6516eb93-cacb-4a6d-8cbe-f7823369881c"
+    masterPasswordRemoteKey: "rds!cluster-1aaf93ae-edf0-452a-a156-c0eb3b210ef2"
     masterPasswordRemoteProperty: "password"
     # pod 당 pool 50 (base 20 + burst 30). Aurora r7g.large max_connections ≈ 1800.
     # HPA max 30 × 50 = 1,500 → 한도의 83% 안전. RDS Proxy multiplex 로 실제는 더 여유.
@@ -70,7 +70,7 @@ redis:
   external:
     # CHANGE_ME (terraform output): ElastiCache configuration endpoint (cluster mode).
     # terraform output -raw elasticache_configuration_endpoint
-    host: "clustercfg.llm-gateway-prod.xxx.apn2.cache.amazonaws.com"
+    host: "clustercfg.llm-gateway-prod.zs7xh6.apn2.cache.amazonaws.com"
     port: 6379
     tls: true
     clusterMode: true
@@ -102,15 +102,10 @@ externalSecrets:
   secretPathPrefix: "/llm-gateway/"
   refreshInterval: "30m"
 
-# Ingress — 테스트용 방식 A (HTTP, 도메인 없음)
-# 고객 상황에 맞게 설정 필요
-#   annotations:
-#     alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
-#     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
-#     alb.ingress.kubernetes.io/ssl-redirect: "443"
-#     alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:...CHANGE_ME"
-#     alb.ingress.kubernetes.io/wafv2-acl-arn: "arn:aws:wafv2:...CHANGE_ME"
-#   gateway/adminUi/adminApi: host=실제 도메인, tls.enabled=true
+# Ingress — awsome-ai-gateway 와 동일 도메인 + ACM HTTPS
+# ACM (gateway 계정 262976740991, 2026-11-26 재발급):
+#   admin/admin-api: certificate/4539b264-6d03-41e1-83a1-96a795c9a266
+#   llm:             certificate/a3ae86c0-c8e8-40b8-a870-87742e0c3946
 ingress:
   enabled: true
   className: "alb"
@@ -123,19 +118,33 @@ ingress:
     alb.ingress.kubernetes.io/backend-protocol: HTTP
     # SSE 스트리밍을 위해 idle timeout 충분히 (dev 300s → prod 600s 유지)
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=600
-  # host 를 비워두면 ALB 가 모든 Host 헤더를 수락 (ALB DNS 로 직접 접근 가능)
   gateway:
-    host: ""
+    host: "llm.my-agentic-ai.click"
     tls:
       enabled: false
+    annotations:
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+      alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
+      alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:ap-northeast-2:262976740991:certificate/a3ae86c0-c8e8-40b8-a870-87742e0c3946"
   adminUi:
-    host: ""
+    host: "admin.my-agentic-ai.click"
     tls:
       enabled: false
+    annotations:
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+      alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
+      alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:ap-northeast-2:262976740991:certificate/4539b264-6d03-41e1-83a1-96a795c9a266"
   adminApi:
-    host: ""
+    host: "admin-api.my-agentic-ai.click"
     tls:
       enabled: false
+    annotations:
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+      alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
+      alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:ap-northeast-2:262976740991:certificate/4539b264-6d03-41e1-83a1-96a795c9a266"
 
 observability:
   otel:
@@ -260,11 +269,12 @@ adminApi:
     #   prod 는 BEDROCK_INVOCATION_LOG_GROUP 을 주지 않으므로 /config 는 200+configured:false,
     #   데이터 엔드포인트는 503 이다(라우터는 항상 등록되므로 404 아님).
     #   ⚠️ scheduler.image.tag 와 반드시 동일하게 — enum 미러 누락은 READ 에서 죽는다.
-    tag: "1.0.68-invlogaudit"
+    # 1.0.69-entra-default-team: OIDC_DEFAULT_TEAM_GROUP(Claude_AWS_Users) named fallback
+    tag: "1.0.69-entra-default-team"
   serviceAccount:
     annotations:
       # CHANGE_ME (terraform output): IRSA role ARN. terraform output -raw admin_api_role_arn
-      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/llm-gateway-prod-admin-api"
+      eks.amazonaws.com/role-arn: "arn:aws:iam::262976740991:role/llm-gateway-prod-admin-api"
   resources:
     requests:
       cpu: "500m"
@@ -291,7 +301,7 @@ adminApi:
     # adminBootstrap.emails 가 첫 운영자를 ClaudeAdmin 으로 승격한다.
     DEV_LOGIN_ENABLED: "false"
     # CHANGE_ME (terraform output): Cognito User Pool ID. terraform output -raw cognito_user_pool_id
-    COGNITO_USER_POOL_ID: "ap-northeast-2_oofmkaz81"
+    COGNITO_USER_POOL_ID: "ap-northeast-2_hFimiyp7i"
     COGNITO_REGION: "ap-northeast-2"
     COGNITO_SYNC_DEACTIVATE_MISSING: "true"
 
@@ -317,13 +327,17 @@ adminApi:
   oidc:
     enabled: true
     # CHANGE_ME (terraform output): cognito_issuer_url. 형식 https://cognito-idp.{region}.amazonaws.com/{pool_id}
-    issuerUrl: "https://cognito-idp.ap-northeast-2.amazonaws.com/ap-northeast-2_oofmkaz81"
+    issuerUrl: "https://cognito-idp.ap-northeast-2.amazonaws.com/ap-northeast-2_hFimiyp7i"
     audience: ""               # Cognito access_token 은 aud 없음 → 비워둠
     providerName: "oidc:cognito"
     groupsClaim: "cognito:groups"
     groupPrefix: "Claude_"
     rejectUnmatchedGroups: true
+    # Entra/Cognito federation: 팀 그룹 미배정 시 Claude_AWS_Users (부서 AWS / 팀 Users)
+    defaultTeamGroup: "Claude_AWS_Users"
     requiredGroup: ""
+    # terraform output cognito_admin_ui_client_id — Admin UI SSO 토큰 audience 검증
+    adminUiClientId: "uriqntb75c2qk6e248shfk41i"
     # OIDC Virtual Key TTL (hours). 180일 = 4320. 이미 발급된 VK는 발급 시점 TTL 유지.
     # chart helper 가 OIDC_VK_TTL_HOURS env 로 주입 — adminApi.env 에 중복 넣지 말 것.
     # README 본문은 60일(1440h)이라고도 적혀 있으나, 설치 예시는 4320 을 사용한다.
@@ -331,14 +345,16 @@ adminApi:
 
   adminBootstrap:
     # CHANGE_ME (org-specific): 첫 운영자 이메일. 이 사용자가 ClaudeAdmin 으로 승격됨.
-    # 본 deliverable 의 prod 환경 운영자는 kyutae-ai@amazon.com.
+    # 계정 262976740991 prod 운영자: kyopark2014@gmail.com
     emails:
-      - "kyutae-ai@amazon.com"
+      - "kyopark2014@gmail.com"
     groups:
       - "ClaudeAdmin"
 
 adminUi:
   replicaCount: 2
+  # Cognito callback / NextAuth 공개 URL (ingress tls.enabled=false + ACM HTTPS 조합이라 필수)
+  nextauthUrl: "https://admin.my-agentic-ai.click"
   image:
     # ⚠️ 태그 필수 명시 — 비우면 Chart.appVersion(1.0.43-rebrand)로 폴백되어 다운그레이드됨.
     # install-eks.sh 는 image.tag 를 --set 으로 주입하지 않으므로 전적으로 이 값에 의존.
@@ -362,6 +378,12 @@ adminUi:
     # prod 는 "false" — adminApi 쪽과 반드시 짝을 맞춘다. 한쪽만 내리면 UI 에 버튼은
     # 보이는데 API 가 401 을 주거나(또는 그 반대) 혼란만 남는다.
     DEV_LOGIN_ENABLED: "false"
+    # Cognito Hosted UI SSO — terraform output cognito_admin_ui_client_id 로 교체
+    OIDC_CLIENT_ID: "uriqntb75c2qk6e248shfk41i"
+    OIDC_AUTHORIZE_URL: "https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/oauth2/authorize"
+    OIDC_TOKEN_URL: "https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/oauth2/token"
+    OIDC_LOGOUT_URL: "https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/logout"
+    OIDC_LOGOUT_REDIRECT_URI: "https://admin.my-agentic-ai.click/"
 
 scheduler:
   image:
@@ -374,7 +396,8 @@ scheduler:
     # 1.0.68-invlogaudit: adminApi 와 동일 이미지. 이 값만 뒤처지면 스케줄러의 SQLAlchemy
     # provider enum 미러가 4라벨로 남아 0032 가 심은 BEDROCK_RUNTIME_OPENAI 행을 읽는 순간
     # LookupError 로 모델 카탈로그 조회 전체가 깨진다(조용히 실패하지 않고 크게 죽는다).
-    tag: "1.0.68-invlogaudit"
+    # 1.0.69-entra-default-team: OIDC_DEFAULT_TEAM_GROUP(Claude_AWS_Users) named fallback
+    tag: "1.0.69-entra-default-team"
   resources:
     requests:
       cpu: "250m"

@@ -119,7 +119,9 @@ function failure(
   <div class="card">
     <h1>${escapeHtml(title)}</h1>
     <p>${escapeHtml(detail)}</p>
-    <p><a href="/api/auth/login">다시 로그인 시도</a></p>
+    <p>이 페이지(콜백 URL)를 <strong>새로고침하거나 뒤로가기</strong> 하지 마세요.
+       <code>oidc_state</code> 쿠키가 지워진 뒤라 state 불일치로 다시 실패합니다.</p>
+    <p><a href="/api/auth/login">/api/auth/login 에서 처음부터 다시 시작</a></p>
   </div>
 </body>
 </html>`;

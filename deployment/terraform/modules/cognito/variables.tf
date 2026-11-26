@@ -78,8 +78,63 @@ variable "admin_ui_token_validity_hours" {
 
 variable "groups" {
   type        = list(string)
-  description = "User groups. 'Claude_<team>' 은 Default Department 하위 팀, 'Claude_<dept>_<team>' 은 dept 자동 생성 후 team 매핑, ClaudeAdmin 은 admin 부트스트랩."
+  description = "User groups. 'Claude_<team>' 은 Default Department 하위 팀, 'Claude_<dept>_<team>' 은 dept 자동 생성 후 team 매핑, ClaudeAdmin 은 admin 부트스트랩. Claude_AWS_Users 는 default_team_group 으로도 합쳐진다."
   default     = ["Claude_AI-Center_S/W-Culture-Office", "Claude_test-department_aws-test", "ClaudeAdmin"]
+}
+
+variable "enable_entra_federation" {
+  type        = bool
+  description = "Cognito Hosted UI 에 Microsoft Entra ID (OIDC) IdP 를 추가한다. Azure App Registration 의 client_id/secret 과 tenant issuer 가 필요하다."
+  default     = false
+}
+
+variable "entra_client_id" {
+  type        = string
+  description = "Entra ID (Azure AD) App Registration Application (client) ID. enable_entra_federation=true 일 때 필수."
+  default     = ""
+}
+
+variable "entra_client_secret" {
+  type        = string
+  description = "Entra ID App Registration client secret. enable_entra_federation=true 일 때 필수."
+  sensitive   = true
+  default     = ""
+}
+
+variable "entra_oidc_issuer" {
+  type        = string
+  description = "Entra OIDC issuer. 보통 https://login.microsoftonline.com/{tenant-id}/v2.0 (또는 organizations / common). Cognito 가 .well-known 로 엔드포인트를 발견한다."
+  default     = ""
+}
+
+variable "entra_authorize_scopes" {
+  type        = string
+  description = "Entra OIDC authorize scopes (공백 구분)."
+  default     = "openid email profile"
+}
+
+variable "enable_pre_token_generation" {
+  type        = bool
+  description = "Pre Token Generation Lambda 로 Claude_* 팀 그룹이 없을 때 default_team_group 을 토큰(및 Cognito 멤버십)에 주입한다."
+  default     = true
+}
+
+variable "default_team_group" {
+  type        = string
+  description = "팀 그룹이 없을 때 주입할 Cognito 그룹명 (admin-api OIDC_DEFAULT_TEAM_GROUP 과 동일해야 함)."
+  default     = "Claude_AWS_Users"
+}
+
+variable "oidc_group_prefix" {
+  type        = string
+  description = "팀 그룹 prefix (admin-api OIDC_GROUP_PREFIX 와 동일)."
+  default     = "Claude_"
+}
+
+variable "admin_group" {
+  type        = string
+  description = "관리자 부트스트랩 그룹명 (팀 매핑에서 제외)."
+  default     = "ClaudeAdmin"
 }
 
 variable "tags" {

@@ -6,6 +6,8 @@
 # - User Pool 1개 (env 별)
 # - Public App Client (PKCE 강제, refresh token rotation)
 # - Hosted UI 도메인 (`{prefix}.auth.{region}.amazoncognito.com`)
+# - 선택: Microsoft Entra ID federation (OIDC IdP)
+# - 선택: Pre Token Generation — Claude_* 팀 그룹 없으면 default_team_group 주입
 # - 사용자 그룹:
 #   - Claude_<team>             → Default Department 하위 <team> 팀 자동 매핑
 #   - Claude_<department>_<team> → <department> 부서 자동 생성 + 그 아래 <team> 팀
@@ -21,6 +23,16 @@
 
 locals {
   user_pool_name = "${var.project}-${var.environment}-userpool"
+  # entra_client_secret 은 sensitive 라 boolean 표현에 넣으면 output 전체가 sensitive 가 된다.
+  # IdP 생성 여부만 client_id + issuer 존재로 판정하고, secret 빈 값은 resource 쪽에서 실패하게 둔다.
+  entra_enabled = (
+    var.enable_entra_federation
+    && var.entra_client_id != ""
+    && var.entra_oidc_issuer != ""
+  )
+  # default_team_group 이 groups 목록에 반드시 포함되도록 합친다.
+  effective_groups = distinct(concat(var.groups, [var.default_team_group]))
+  identity_providers = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
 }
 
 # ------------------------------------------------------------------------------
@@ -45,6 +57,7 @@ resource "aws_cognito_user_pool" "this" {
   mfa_configuration = "OFF"
 
   # 사용자 self-signup 차단 — admin 이 콘솔에서 직접 생성
+  # (Entra federation 사용자는 Cognito 가 첫 로그인 시 federated 프로필을 생성한다)
   admin_create_user_config {
     allow_admin_create_user_only = true
     invite_message_template {
@@ -83,6 +96,16 @@ resource "aws_cognito_user_pool" "this" {
     }
   }
 
+  dynamic "lambda_config" {
+    for_each = var.enable_pre_token_generation ? [1] : []
+    content {
+      pre_token_generation_config {
+        lambda_arn     = aws_lambda_function.pre_token_gen[0].arn
+        lambda_version = "V2_0"
+      }
+    }
+  }
+
   tags = merge(var.tags, {
     Name        = local.user_pool_name
     Environment = var.environment
@@ -95,6 +118,34 @@ resource "aws_cognito_user_pool" "this" {
 resource "aws_cognito_user_pool_domain" "this" {
   domain       = "${var.project}-${var.environment}-${var.domain_suffix}"
   user_pool_id = aws_cognito_user_pool.this.id
+}
+
+# ------------------------------------------------------------------------------
+# Microsoft Entra ID IdP (optional) — Cognito OIDC federation
+# ------------------------------------------------------------------------------
+# Azure Portal → App registrations → Redirect URI 에
+#   https://{hosted_ui_domain}/oauth2/idpresponse
+# 를 Web 플랫폼으로 등록한다. issuer 는 tenant 전용 v2.0 권장.
+resource "aws_cognito_identity_provider" "entra" {
+  count = local.entra_enabled ? 1 : 0
+
+  user_pool_id  = aws_cognito_user_pool.this.id
+  provider_name = "EntraID"
+  provider_type = "OIDC"
+
+  provider_details = {
+    client_id                 = var.entra_client_id
+    client_secret             = var.entra_client_secret
+    attributes_request_method = "GET"
+    oidc_issuer               = var.entra_oidc_issuer
+    authorize_scopes          = var.entra_authorize_scopes
+  }
+
+  attribute_mapping = {
+    email    = "email"
+    username = "sub"
+    name     = "name"
+  }
 }
 
 # ------------------------------------------------------------------------------
@@ -111,7 +162,7 @@ resource "aws_cognito_user_pool_client" "cli" {
   allowed_oauth_flows                  = ["code"]
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_scopes                 = ["openid", "email", "profile"]
-  supported_identity_providers         = ["COGNITO"]
+  supported_identity_providers         = local.identity_providers
 
   # Callback / logout URLs
   callback_urls = var.callback_urls
@@ -140,6 +191,8 @@ resource "aws_cognito_user_pool_client" "cli" {
 
   read_attributes  = ["email", "email_verified", "name"]
   write_attributes = ["email", "name"]
+
+  depends_on = [aws_cognito_identity_provider.entra]
 }
 
 # ------------------------------------------------------------------------------
@@ -162,7 +215,7 @@ resource "aws_cognito_user_pool_client" "admin_ui" {
   allowed_oauth_flows                  = ["code"]
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_scopes                 = ["openid", "email", "profile"]
-  supported_identity_providers         = ["COGNITO"]
+  supported_identity_providers         = local.identity_providers
 
   callback_urls = var.admin_ui_callback_urls
   logout_urls   = var.admin_ui_logout_urls
@@ -187,15 +240,106 @@ resource "aws_cognito_user_pool_client" "admin_ui" {
   ]
 
   read_attributes = ["email", "email_verified", "name"]
+
+  depends_on = [aws_cognito_identity_provider.entra]
 }
 
 # ------------------------------------------------------------------------------
 # 사용자 그룹 (terraform 으로 미리 생성, admin 이 사용자를 콘솔에서 추가)
 # ------------------------------------------------------------------------------
 resource "aws_cognito_user_group" "groups" {
-  for_each = toset(var.groups)
+  for_each = toset(local.effective_groups)
 
   user_pool_id = aws_cognito_user_pool.this.id
   name         = each.value
   description  = "LLM Gateway team mapping group"
+}
+
+# ------------------------------------------------------------------------------
+# Pre Token Generation Lambda — default team group 주입
+# ------------------------------------------------------------------------------
+data "archive_file" "pre_token_gen" {
+  count       = var.enable_pre_token_generation ? 1 : 0
+  type        = "zip"
+  source_file = "${path.module}/lambda/pre_token_gen/handler.py"
+  output_path = "${path.module}/lambda/pre_token_gen/handler.zip"
+}
+
+resource "aws_iam_role" "pre_token_gen" {
+  count = var.enable_pre_token_generation ? 1 : 0
+  name  = "${var.project}-${var.environment}-cognito-pre-token"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy" "pre_token_gen" {
+  count = var.enable_pre_token_generation ? 1 : 0
+  name  = "cognito-admin-add-to-group"
+  role  = aws_iam_role.pre_token_gen[0].id
+
+  # User pool ARN 을 직접 참조하면 lambda ↔ pool 순환 의존이 생긴다.
+  # 동일 계정의 cognito-idp 로 한정하고, 로그는 함수명 prefix 로 제한한다.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["cognito-idp:AdminAddUserToGroup"]
+        Resource = "arn:aws:cognito-idp:${var.aws_region}:*:userpool/*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+        ]
+        Resource = "arn:aws:logs:${var.aws_region}:*:log-group:/aws/lambda/${var.project}-${var.environment}-cognito-pre-token*"
+      },
+    ]
+  })
+}
+
+resource "aws_lambda_function" "pre_token_gen" {
+  count = var.enable_pre_token_generation ? 1 : 0
+
+  function_name    = "${var.project}-${var.environment}-cognito-pre-token"
+  role             = aws_iam_role.pre_token_gen[0].arn
+  handler          = "handler.handler"
+  runtime          = "python3.12"
+  filename         = data.archive_file.pre_token_gen[0].output_path
+  source_code_hash = data.archive_file.pre_token_gen[0].output_base64sha256
+  timeout          = 10
+  memory_size      = 128
+
+  environment {
+    variables = {
+      OIDC_GROUP_PREFIX       = var.oidc_group_prefix
+      OIDC_DEFAULT_TEAM_GROUP = var.default_team_group
+      ADMIN_GROUP             = var.admin_group
+    }
+  }
+
+  tags = var.tags
+
+  depends_on = [aws_iam_role_policy.pre_token_gen]
+}
+
+resource "aws_lambda_permission" "pre_token_gen" {
+  count = var.enable_pre_token_generation ? 1 : 0
+
+  statement_id  = "AllowCognitoInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.pre_token_gen[0].function_name
+  principal     = "cognito-idp.amazonaws.com"
+  source_arn    = aws_cognito_user_pool.this.arn
 }

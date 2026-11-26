@@ -682,9 +682,13 @@ adminApi:
     #   Claude_<dept>_<team> → <dept> 부서 자동 생성 후 <team> 팀
     #   그 외                → reject
     groupPrefix: "Claude_"
-    # 매칭 그룹 없을 때 동작: false=DEFAULT_TEAM 으로 fallback, true=거부.
+    # 매칭 그룹 없을 때(그리고 defaultTeamGroup 도 실패 시) 동작:
+    # false=DEFAULT_TEAM 으로 fallback, true=거부.
     # true 권장 — Cognito 를 팀 구조의 single source of truth 로 강제.
+    # Pre Token Lambda / OIDC_DEFAULT_TEAM_GROUP 이 본체; reject 전에 named fallback 적용.
     rejectUnmatchedGroups: true
+    # 팀 Claude_* 그룹이 토큰에 없을 때 named fallback (부서 AWS / 팀 Users).
+    defaultTeamGroup: "Claude_AWS_Users"
     # 게이팅 (옵션). 비우면 모든 OIDC 사용자 통과.
     requiredGroup: ""
     # OIDC 흐름 VK TTL (시간). STS 는 별도 (rotation policy default 90일).

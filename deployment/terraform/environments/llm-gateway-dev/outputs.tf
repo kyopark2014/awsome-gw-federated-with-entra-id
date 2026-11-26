@@ -101,6 +101,22 @@ output "cognito_groups" {
   value       = module.cognito.groups
   description = "Cognito user groups — admin 이 이 그룹에 사용자를 추가"
 }
+output "cognito_oauth_idpresponse_uri" {
+  value       = module.cognito.oauth_idpresponse_uri
+  description = "Azure App Registration Redirect URI 에 등록할 Cognito IdP response URL"
+}
+output "cognito_default_team_group" {
+  value       = module.cognito.default_team_group
+  description = "팀 그룹 미배정 시 주입/fallback Cognito 그룹명 (admin-api OIDC_DEFAULT_TEAM_GROUP 과 동일)"
+}
+output "cognito_entra_federation_enabled" {
+  value       = module.cognito.entra_federation_enabled
+  description = "Entra ID OIDC IdP 등록 여부"
+}
+output "cognito_pre_token_generation_lambda_arn" {
+  value       = module.cognito.pre_token_generation_lambda_arn
+  description = "Pre Token Generation Lambda ARN (비활성이면 null)"
+}
 
 # ─── admin-chat-agent (enable_chat_agent=true 일 때만) ───
 output "chat_agent_ecr_url" {

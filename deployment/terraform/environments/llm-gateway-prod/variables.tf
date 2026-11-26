@@ -286,9 +286,46 @@ variable "cognito_admin_ui_token_validity_hours" {
 }
 
 variable "cognito_groups" {
-  description = "User groups. Claude_<team> 은 Default Department 하위 팀, Claude_<dept>_<team> 은 dept 자동 생성 후 team 매핑, ClaudeAdmin 은 admin 부트스트랩. prod는 dev 검증에서 결정된 깨끗한 셋만 — 빈 팀 잔재(aws-test, S/W-Culture-Office) 미포함."
+  description = "User groups. Claude_<team> 은 Default Department 하위 팀, Claude_<dept>_<team> 은 dept 자동 생성 후 team 매핑, ClaudeAdmin 은 admin 부트스트랩. prod는 dev 검증에서 결정된 깨끗한 셋만 — 빈 팀 잔재(aws-test, S/W-Culture-Office) 미포함. Claude_AWS_Users 는 기본 팀(모듈이 default_team_group 으로도 합침)."
   type        = list(string)
-  default     = ["Claude_AWS-AI-Specialist", "ClaudeAdmin"]
+  default     = ["Claude_AWS-AI-Specialist", "Claude_AWS_Users", "ClaudeAdmin"]
+}
+
+variable "enable_cognito_entra_federation" {
+  description = "Cognito Hosted UI 에 Microsoft Entra ID (OIDC) IdP 추가. Azure App Registration client id/secret + tenant issuer 필요. Redirect URI = terraform output cognito_oauth_idpresponse_uri."
+  type        = bool
+  default     = false
+}
+
+variable "cognito_entra_client_id" {
+  description = "Entra ID App Registration Application (client) ID."
+  type        = string
+  default     = ""
+}
+
+variable "cognito_entra_client_secret" {
+  description = "Entra ID App Registration client secret."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "cognito_entra_oidc_issuer" {
+  description = "Entra OIDC issuer. 예: https://login.microsoftonline.com/{tenant-id}/v2.0"
+  type        = string
+  default     = ""
+}
+
+variable "enable_cognito_pre_token_generation" {
+  description = "Pre Token Generation Lambda — Claude_* 팀 그룹 없으면 cognito_default_team_group 주입."
+  type        = bool
+  default     = true
+}
+
+variable "cognito_default_team_group" {
+  description = "팀 그룹 미배정 시 주입/fallback 그룹. admin-api OIDC_DEFAULT_TEAM_GROUP 과 동일해야 함."
+  type        = string
+  default     = "Claude_AWS_Users"
 }
 
 variable "bedrock_allowed_model_arns" {

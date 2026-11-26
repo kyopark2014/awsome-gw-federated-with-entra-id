@@ -120,8 +120,22 @@ tags = {
 
 cognito_groups = [
   "Claude_AWS-AI-Specialist",
+  "Claude_AWS_Users",
   "ClaudeAdmin",
 ]
+
+# ------------------------------------------------------------------------------
+# Entra ID federation (Cognito OIDC IdP) + Pre Token Generation
+# ------------------------------------------------------------------------------
+# Azure App Registration 준비 후 enable=true 와 client/secret/issuer 를 채운다.
+# Redirect URI: terraform output -raw cognito_oauth_idpresponse_uri
+enable_cognito_pre_token_generation = true
+cognito_default_team_group          = "Claude_AWS_Users"
+
+# enable_cognito_entra_federation = true
+# cognito_entra_client_id         = "<AZURE_APP_CLIENT_ID>"
+# cognito_entra_client_secret     = "<AZURE_APP_CLIENT_SECRET>"
+# cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
 
 # ------------------------------------------------------------------------------
 # 요청/응답 본문 로깅 sink (Firehose → S3)

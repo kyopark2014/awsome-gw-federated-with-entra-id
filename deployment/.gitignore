@@ -15,6 +15,11 @@
 # Plan output
 *.tfplan
 *.tfplan.*
+tfplan
+tfplan-*
+
+# Lambda zip 산출물 (소스 handler.py 만 커밋)
+**/lambda/**/handler.zip
 
 # 실제 변수값 (민감 가능 — ARN, 도메인, 계정 ID 등)
 # .example 은 커밋, 실사용 파일은 제외

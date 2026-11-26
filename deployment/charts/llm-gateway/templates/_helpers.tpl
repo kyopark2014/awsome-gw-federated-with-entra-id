@@ -306,6 +306,8 @@ external-secrets.io/v1beta1
   value: {{ .Values.adminApi.oidc.groupPrefix | default "Claude_" | quote }}
 - name: OIDC_REJECT_UNMATCHED_GROUPS
   value: {{ .Values.adminApi.oidc.rejectUnmatchedGroups | quote }}
+- name: OIDC_DEFAULT_TEAM_GROUP
+  value: {{ .Values.adminApi.oidc.defaultTeamGroup | default "Claude_AWS_Users" | quote }}
 - name: OIDC_REQUIRED_GROUP
   value: {{ .Values.adminApi.oidc.requiredGroup | default "" | quote }}
 - name: OIDC_VK_TTL_HOURS
