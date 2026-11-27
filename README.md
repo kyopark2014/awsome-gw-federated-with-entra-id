@@ -9,6 +9,7 @@
   - [API Key(Virtual Key)의 유효기간 설정](#api-keyvirtual-key의-유효기간-설정)
   - [Web Search](#web-search)
   - [Cowork Runtime](#cowork-runtime)
+  - [Codex Runtime OpenAI](#codex-runtime-openai)
   - [Entra-Id Federation](#entra-id-federation)
 - [설치](#설치)
 - [Entra-ID Federation](#entra-id-federation-1)
@@ -182,6 +183,49 @@ SELECT client, backend, region, account_role_arn, default_model
   FROM model.routing_profiles WHERE client = 'cowork';
 -- 기대: invoke | ap-northeast-2 | NULL | NULL
 ```
+
+### Codex Runtime OpenAI
+
+**이유.** Codex 기본 경로의 `BEDROCK_MANTLE_OPENAI`(`codex-gpt` / `codex-gpt-5.6-*`)는 Ohio Mantle에서 **GPT-5.5·5.6 네 개**로 모델 수가 제한적입니다. 같은 `us-east-2`의 **`BEDROCK_RUNTIME_OPENAI`**(`gpt-5.6-*`, `gpt-6*`, `gpt-6.1-sol` 등)는 CRIS id로 더 많은 OpenAI 모델을 Responses/Chat에 쓸 수 있습니다. plane은 alias의 `provider`가 결정하고, 프로필은 `/v1/responses` 자격과 `default_model` 폴백만 담당하므로, 설치 전에 기본값을 Runtime으로 바꿉니다.
+
+| 항목 | 잘못된 시드(Mantle OpenAI) | 권장(설치전 · Runtime OpenAI) |
+|------|----------------------------|-------------------------------|
+| backend | `mantle` | `bedrock_openai` |
+| default_model | `codex-gpt-5.6-terra` (`openai.gpt-5.6-terra`) | `gpt-6.1-sol` (`us.openai.gpt-6.1-sol`) |
+| region | `us-east-2` | 동일 |
+| account_role_arn | `NULL` (in-account) | 동일 |
+
+1. DB — migration `0048` + `0049` 적용 (또는 아래 SQL)
+
+```sql
+UPDATE model.routing_profiles
+   SET backend = 'bedrock_openai',
+       region = 'us-east-2',
+       account_role_arn = NULL,
+       external_id = NULL,
+       default_model = 'gpt-6.1-sol'
+ WHERE client = 'codex';
+```
+
+`codex-gpt*` Mantle alias는 남겨 두어도 됩니다. 클라이언트가 해당 alias를 명시하면 Mantle plane으로 가고, 그 외(예: Codex 기본 `gpt-5.5`)는 Runtime 기본값으로 폴백합니다.
+
+2. Redis 캐시 무효화 (선택)
+
+```bash
+kubectl -n llm-gateway exec deploy/llm-gateway-gateway-proxy -- \
+  sh -c 'python3 -c "import redis,os; r=redis.from_url(os.environ[\"REDIS_URL\"]); print(r.delete(\"routing_profile:codex\"))"'
+```
+
+확인:
+
+```sql
+SELECT client, backend, region, default_model
+  FROM model.routing_profiles WHERE client = 'codex';
+-- 기대: bedrock_openai | us-east-2 | gpt-6.1-sol
+```
+
+IRSA에 `us.openai.gpt-5.6-*` / `us.openai.gpt-6*` inference-profile 및 underlying foundation-model ARN이 있어야 합니다(README [Bedrock 모델 허용](#bedrock-모델-허용-claude-5--gpt-6-등--iam이-두-번째-게이트)).
+
 ### Entra-Id Federation
 
 **Microsoft Entra ID → Cognito OIDC IdP → Pre Token Generation → admin-api** 경로를 사용합니다. 최종 사용자에게 발급·교환되는 토큰은 여전히 **Cognito** `id_token` 입니다.
@@ -747,7 +791,7 @@ python이 설치되어 있지 않다면, 아래의 파일을 직접 열어서 �
 1. `~/.codex/config.toml`에 gateway provider 추가
 
 ```toml
-model = "gpt-5.5"
+model = "gpt-6.1-sol"
 model_provider = "gateway"
 
 [model_providers.gateway]

@@ -9,14 +9,14 @@ Specialist + SQL Validator + Viz Specialist) 시스템.
 
 ## 설치전 설정
 
-게이트웨이 공통 설치전 항목(로깅 · VK TTL · Web Search · **Cowork Runtime** · Entra)은
+게이트웨이 공통 설치전 항목(로깅 · VK TTL · Web Search · **Cowork Runtime** · **Codex Runtime OpenAI** · Entra)은
 저장소 루트 [`README.md` — 설치전 설정](../README.md#설치전-설정)을 따릅니다.
 
 특히 Cowork는 Mantle 강제(`backend=mantle` + `cowork-opus`)를 쓰지 말고,
 **Claude Code와 같이 Seoul Runtime(`backend=invoke`, `default_model=NULL`, `account_role_arn=NULL`)** 으로 맞춘 뒤 배포하세요.
 Seoul Mantle은 region-only Opus 5 / Sonnet 5만 지원하므로 Runtime이 맞습니다.
-상세 SQL·migration `0047`은 루트 README
-[Cowork Runtime](../README.md#cowork-runtime) 절을 참고합니다.
+Codex는 Mantle OpenAI(`codex-gpt*`) 대신 **`backend=bedrock_openai` + `default_model=gpt-6.1-sol`** 로 맞춥니다.
+상세는 루트 README [Cowork Runtime](../README.md#cowork-runtime) · [Codex Runtime OpenAI](../README.md#codex-runtime-openai) 절을 참고합니다.
 
 ## 상태 (2026-05-30)
 
