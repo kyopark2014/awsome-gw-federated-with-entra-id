@@ -8,6 +8,7 @@
   - [본문 확인을 위한 로깅 설정](#본문-확인을-위한-로깅-설정)
   - [API Key(Virtual Key)의 유효기간 설정](#api-keyvirtual-key의-유효기간-설정)
   - [Web Search](#web-search)
+  - [Cowork Runtime](#cowork-runtime)
   - [Entra-Id Federation](#entra-id-federation)
 - [설치](#설치)
 - [Entra-ID Federation](#entra-id-federation-1)
@@ -24,6 +25,12 @@
   - [Agent Key(VK) 업데이트](#agent-keyvk-업데이트)
   - [Bedrock 모델 허용 (Claude 5 / GPT-6 등)](#bedrock-모델-허용-claude-5--gpt-6-등--iam이-두-번째-게이트)
   - [참고 자료](#참고-자료)
+- [Quick Guide](#quick-guide)
+  - [공통: gateway-cli 설치 · 로그인](#공통-gateway-cli-설치--로그인)
+  - [Claude Code](#claude-code)
+  - [Cowork](#cowork)
+  - [Codex](#codex)
+  - [API Key 확인](#api-key-확인)
 
 ## 설치전 설정
 
@@ -133,6 +140,48 @@ kubectl -n llm-gateway exec deploy/llm-gateway-gateway-proxy -- \
 
 기동 로그에 `agentcore_mcp_client_configured`가 보이면 MCP가 연결된 상태입니다. E2E로는 최신 사실 질문을 던져 출처 URL이 나오고 `usage_logs.web_search_count`가 증가하는지 확인합니다.
 
+### Cowork Runtime
+
+기본 Repo에서 Cowork은 **Tokyo Mantle + placeholder `222233334444`**로 연결되고 있으므로 수정이 필요합니다. 이때,
+Seoul(`ap-northeast-2`) Mantle은 **region-only** 모델인 Claude Opus 5 / Sonnet 5만 제공하므로(`opus-4-8` 등은 404), 따라서 Cowork를 Mantle에 고정(Rule A: `backend=mantle` + `default_model=cowork-opus`)하지 말고, **Claude Code와 같이 `bedrock-runtime`(gateway `backend=invoke`)** 으로 맞춥니다. 클라이언트가 요청한 모델이 Bedrock native로 통과하고, Seoul in-region의 `anthropic.claude-opus-5` / `anthropic.claude-sonnet-5`도 Runtime으로 호출합니다.
+
+migration `0009` 구시드는 Cowork를 **Tokyo Mantle + placeholder `222233334444`** 로 넣습니다. 설치 전에 아래처럼 Claude Code 프로필과 동일 패턴으로 고칩니다.
+
+| 항목 | 잘못된 시드(Mantle 강제) | 권장(설치전 · Runtime) |
+|------|--------------------------|-------------------------|
+| backend | `mantle` | `invoke` (Bedrock Runtime / native) |
+| default_model | `cowork-opus` (Rule A 강제) | `NULL` (요청 모델 pass-through) |
+| region | `ap-northeast-1` (Tokyo) | `ap-northeast-2` (Seoul) |
+| account_role_arn | `arn:aws:iam::222233334444:role/…` | `NULL` (gateway IRSA, Claude Code와 동일) |
+
+1. DB — migration `0047` 적용 (또는 아래 SQL)
+
+```sql
+UPDATE model.routing_profiles
+   SET backend = 'invoke',
+       region = 'ap-northeast-2',
+       account_role_arn = NULL,
+       external_id = NULL,
+       default_model = NULL
+ WHERE client = 'cowork';
+```
+
+`cowork-opus` Mantle alias는 남겨 두어도 됩니다. Rule A가 꺼지면 Cowork 기본 경로에서는 쓰지 않고, Claude Code처럼 alias를 Mantle로 명시 요청할 때만 Rule B가 탑니다.
+
+2. Redis 캐시 무효화 (선택 — TTL 대기 가능)
+
+```bash
+kubectl -n llm-gateway exec deploy/llm-gateway-gateway-proxy -- \
+  sh -c 'python3 -c "import redis,os; r=redis.from_url(os.environ[\"REDIS_URL\"]); print(r.delete(\"routing_profile:cowork\"))"'
+```
+
+확인:
+
+```sql
+SELECT client, backend, region, account_role_arn, default_model
+  FROM model.routing_profiles WHERE client = 'cowork';
+-- 기대: invoke | ap-northeast-2 | NULL | NULL
+```
 ### Entra-Id Federation
 
 **Microsoft Entra ID → Cognito OIDC IdP → Pre Token Generation → admin-api** 경로를 사용합니다. 최종 사용자에게 발급·교환되는 토큰은 여전히 **Cognito** `id_token` 입니다.
@@ -629,4 +678,146 @@ DB에 alias가 없을 때만 [`add_model.sh`](add_model.sh)로 등록합니다. 
 - 설치 기록: [installation-log.md](installation-log.md)
 - Agent: [`add_agent.sh`](add_agent.sh), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), 모델 alias: [`add_model.sh`](add_model.sh)
 - IRSA 모델 ARN: `deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` → `bedrock_allowed_model_arns`
+
+## Quick Guide
+
+Claude Code · Codex · Cowork를 **이 prod 게이트웨이**에 붙이는 최소 절차입니다.  
+상세·트러블슈팅: [guides/user-guide.md](./guides/user-guide.md), [guides/QUICKSTART.md](./guides/QUICKSTART.md).
+
+| 값 | prod |
+|----|------|
+| Gateway | `https://llm.my-agentic-ai.click` |
+| Admin API | `https://admin-api.my-agentic-ai.click` |
+| 로그인 | Hosted UI → **EntraID** (`gateway-cli login`) |
+
+### 공통: gateway-cli 설치 · 로그인
+
+세 클라이언트 모두 **같은** `gateway-cli` 로그인(OIDC → VK)을 씁니다. **v2**가 필요합니다 ([gateway-cli v2의 설치](#gateway-cli-v2의-설치)).
+
+```bash
+# 이미 v2면 생략
+gateway-cli login --help   # "exchanges the id_token for a Virtual Key" 확인
+
+gateway-cli login          # 브라우저 → EntraID
+gateway-cli status
+```
+
+토큰·VK: `~/.gateway-cli/oidc-tokens.json`, `vk-cache.json` (mode 0600).
+
+### Claude Code
+
+```bash
+# (없으면) npm install -g @anthropic-ai/claude-code
+
+sudo gateway-cli setup \
+  --gateway-url https://llm.my-agentic-ai.click \
+  --admin-api-url https://admin-api.my-agentic-ai.click
+
+claude
+```
+
+- macOS는 시스템 managed settings 쓰기에 `sudo`가 필요합니다 (본인 Mac 로그인 비밀번호).
+- 원복: `gateway-cli disable`
+- 확인: `gateway-cli status` → Gateway **[ON]** 후 Claude Code 재시작
+
+### Cowork
+
+`gateway-cli login`(또는 Claude Code 사용) 후 Virtual Key는 로컬 캐시에 저장됩니다. 다음 명령어로 조회합니다.
+
+```bash
+# VK 문자열 출력
+python3 -c 'import json; from pathlib import Path; print(json.load(open(Path.home()/".gateway-cli"/"vk-cache.json"))["virtual_key"])'
+```
+
+python이 설치되어 있지 않다면, 아래의 파일을 직접 열어서 확인합니다.
+
+| 항목 | 위치 |
+|------|------|
+| Virtual Key | `~/.gateway-cli/vk-cache.json` → `virtual_key` |
+| OIDC 토큰 | `~/.gateway-cli/oidc-tokens.json` |
+
+파일이 없거나 키가 만료되면 `gateway-cli login`을 다시 실행하세요. (mode 0600 — 타인과 공유하지 마세요.)
+
+
+
+### Codex
+
+`gateway-cli login`으로 VK를 확보한 뒤 `~/.codex/config.toml`에 provider를 넣고, 환경변수 **`AWSOME_API_KEY`** 에 VK를 등록한 다음 `codex`를 실행합니다.
+
+1. `~/.codex/config.toml`에 gateway provider 추가
+
+```toml
+model = "gpt-5.5"
+model_provider = "gateway"
+
+[model_providers.gateway]
+name = "LLM Gateway"
+base_url = "https://llm.my-agentic-ai.click/v1"
+wire_api = "responses"
+env_key = "AWSOME_API_KEY"
+```
+
+2. macOS — `AWSOME_API_KEY` 등록 (셸 + GUI/Codex 앱)
+
+Codex GUI·새 터미널 모두에서 쓰려면 `~/.zshrc`와 LaunchAgent(`launchctl setenv`)에 같이 넣습니다.
+
+```bash
+# 현재 VK
+VK="$(python3 -c 'import json; from pathlib import Path; print(json.load(open(Path.home()/".gateway-cli"/"vk-cache.json"))["virtual_key"])')"
+
+# 셸 로그인용
+grep -q '^export AWSOME_API_KEY=' ~/.zshrc \
+  && sed -i '' "s|^export AWSOME_API_KEY=.*|export AWSOME_API_KEY=\"$VK\"|" ~/.zshrc \
+  || echo "export AWSOME_API_KEY=\"$VK\"" >> ~/.zshrc
+export AWSOME_API_KEY="$VK"
+
+# GUI 세션용 (로그인 시 자동) — ~/Library/LaunchAgents/com.user.awsome-api-key.plist
+cat > ~/Library/LaunchAgents/com.user.awsome-api-key.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.user.awsome-api-key</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/launchctl</string>
+    <string>setenv</string>
+    <string>AWSOME_API_KEY</string>
+    <string>${VK}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+EOF
+launchctl bootout "gui/$(id -u)/com.user.awsome-api-key" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.user.awsome-api-key.plist
+launchctl setenv AWSOME_API_KEY "$VK"
+
+# 확인
+echo "${AWSOME_API_KEY:0:12}…"
+launchctl getenv AWSOME_API_KEY | cut -c1-12
+
+codex
+```
+
+`vk-cache.json`이 없거나 만료되면 `gateway-cli login` 후 위 등록을 다시 실행하세요. VK 파일 위치는 [API Key 확인](#api-key-확인)을 참고합니다.
+
+> `name`·`model`을 빠뜨리면 Codex가 기동 실패하거나 메타데이터가 어긋납니다. 자세한 주의는 [QUICKSTART §2-B](./guides/QUICKSTART.md)를 보세요.
+> Codex를 이미 켠 상태면 **앱을 완전히 종료 후 재시작**해야 `launchctl setenv` 값이 보입니다.
+
+### API Key 확인
+
+`gateway-cli login`(또는 Claude Code / Cowork 사용) 후 Virtual Key는 로컬 캐시에 저장됩니다.
+
+```bash
+# VK 문자열 출력
+python3 -c 'import json; from pathlib import Path; print(json.load(open(Path.home()/".gateway-cli"/"vk-cache.json"))["virtual_key"])'
+```
+
+| 항목 | 위치 |
+|------|------|
+| Virtual Key | `~/.gateway-cli/vk-cache.json` → `virtual_key` |
+| OIDC 토큰 | `~/.gateway-cli/oidc-tokens.json` |
+
+파일이 없거나 키가 만료되면 `gateway-cli login`을 다시 실행하세요. (mode 0600 — 타인과 공유하지 마세요.)
 

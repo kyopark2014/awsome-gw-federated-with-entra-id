@@ -38,16 +38,17 @@ def upgrade() -> None:
         """
     )
 
-    # 2) cowork-opus alias (Mantle Opus 4.8, Tokyo)
+    # 2) cowork-opus alias (Mantle Opus 4.8, Seoul in-account)
+    #    bedrock-mantle 는 ap-northeast-2 에도 존재. placeholder 905/Tokyo 는 0046 에서 정리.
     op.execute(
         f"""
         INSERT INTO model.model_aliases
             (alias, provider, provider_model_id, endpoint_url, api_format, status, description, created_by)
         VALUES
-            ('cowork-opus', 'BEDROCK_MANTLE', 'anthropic.claude-opus-4-8',
-             'https://bedrock-mantle.ap-northeast-1.api.aws/anthropic',
+            ('cowork-opus', 'BEDROCK_MANTLE', 'anthropic.claude-opus-5',
+             'https://bedrock-mantle.ap-northeast-2.api.aws/anthropic',
              'ANTHROPIC_MESSAGES', 'ACTIVE',
-             'Cowork -> 905 Bedrock Mantle Opus 4.8 (Tokyo)', '{SYSTEM_USER}')
+             'Cowork -> in-account Seoul Mantle (anthropic.claude-opus-5)', '{SYSTEM_USER}')
         ON CONFLICT (alias) DO NOTHING
         """
     )
@@ -67,15 +68,17 @@ def upgrade() -> None:
         """
     )
 
-    # 4) cowork routing_profiles row (905 Mantle, Tokyo)
+    # 4) cowork routing_profiles — Bedrock Runtime (invoke), Claude Code와 동일.
+    #    Seoul Mantle은 region-only opus-5/sonnet-5만 지원 → Mantle 강제(Rule A) 안 함.
+    #    구시드 mantle/cowork-opus 는 0047 에서 invoke/NULL 로 정리.
     op.execute(
         """
         INSERT INTO model.routing_profiles
             (client, backend, account_role_arn, region, default_model, external_id, enabled)
         VALUES
-            ('cowork', 'mantle',
-             'arn:aws:iam::222233334444:role/llm-gateway-cowork-bedrock',
-             'ap-northeast-1', 'cowork-opus', 'cowork-bedrock', true)
+            ('cowork', 'invoke',
+             NULL,
+             'ap-northeast-2', NULL, NULL, true)
         ON CONFLICT (client) DO NOTHING
         """
     )

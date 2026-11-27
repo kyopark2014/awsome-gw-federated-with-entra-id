@@ -10,3 +10,6 @@ admin-ui/node_modules/
 *.swp
 .idea/
 .vscode/
+
+# local Cowork config backups (may contain VK)
+.cowork-config-bak/

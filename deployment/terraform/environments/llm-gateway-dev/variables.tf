@@ -397,14 +397,14 @@ variable "claude_code_374_role_arn" {
 
 variable "mantle_regions" {
   # gateway-proxy IRSA 가 in-account Bedrock Mantle(bedrock-mantle:*) 를 호출할 수 있는 리전.
-  # 기본값 = 라이브와 동일(ap-northeast-1 Claude Code Opus 4.8 / us-east-2 Codex GPT-5.5).
+  # Cowork in-account Mantle(Seoul) + Codex Mantle(Ohio). Tokyo는 선택.
   # 다른 리전 배포는 tfvars 에서 덮어쓴다. nullable=false — 명시적 null 은 아래 default 로
   # 폴백하므로(실측: 거부가 아니라 폴백) 모듈의 for 표현식이 "Iteration over null value" 로
   # 죽는 경로가 막힌다. 빈 리스트 `[]` 는 모듈 쪽 validation 이 plan 단계에서 거부한다.
   description = "in-account Bedrock Mantle 호출 허용 리전 목록"
   type        = list(string)
   nullable    = false
-  default     = ["ap-northeast-1", "us-east-2"]
+  default     = ["ap-northeast-2", "ap-northeast-1", "us-east-2"]
 }
 
 variable "tags" {

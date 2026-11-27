@@ -7,6 +7,17 @@ Specialist + SQL Validator + Viz Specialist) 시스템.
 전체 사양: [`docs/admin-chat-agent-spec.md`](../docs/admin-chat-agent-spec.md)
 작업 로그: [`_archive/DEVLOG-migration-phase1-6.md`](../_archive/DEVLOG-migration-phase1-6.md) §16
 
+## 설치전 설정
+
+게이트웨이 공통 설치전 항목(로깅 · VK TTL · Web Search · **Cowork Runtime** · Entra)은
+저장소 루트 [`README.md` — 설치전 설정](../README.md#설치전-설정)을 따릅니다.
+
+특히 Cowork는 Mantle 강제(`backend=mantle` + `cowork-opus`)를 쓰지 말고,
+**Claude Code와 같이 Seoul Runtime(`backend=invoke`, `default_model=NULL`, `account_role_arn=NULL`)** 으로 맞춘 뒤 배포하세요.
+Seoul Mantle은 region-only Opus 5 / Sonnet 5만 지원하므로 Runtime이 맞습니다.
+상세 SQL·migration `0047`은 루트 README
+[Cowork Runtime](../README.md#cowork-runtime) 절을 참고합니다.
+
 ## 상태 (2026-05-30)
 
 - **Phase 0~3 완료** — 디자인 시스템 / AgentCore IaC / Tool 구현 / 5-agent + UI.
