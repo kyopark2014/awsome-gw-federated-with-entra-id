@@ -31,7 +31,7 @@ sequenceDiagram
 
 ## 전제 (Entra와 그룹)
 
-Entra OIDC는 토큰 구성에서 그룹 클레임을 켜야 `groups`/`roles`가 온다. Cognito는 이를 `custom:entra_groups`에 저장하고, Pre Token Lambda가 S3 `entra_group_map.json`으로 `Claude_*`로 변환한다.
+Entra OIDC는 토큰 구성에서 그룹 클레임을 켜야 `groups`/`roles`가 온다. Cognito는 이를 `custom:entra_groups`에 저장하고, Pre Token Lambda가 env `ENTRA_GROUP_MAP`(`entra_group_map.json`)으로 `Claude_*`로 변환한다.
 
 1. Entra `groups` → `custom:entra_groups` → 매핑된 `Claude_*`를 `groupsToOverride`에 병합
 2. Cognito에 이미 배정된 Groups (`Claude_*`, `ClaudeAdmin`)는 유지
