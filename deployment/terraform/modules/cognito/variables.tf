@@ -113,17 +113,6 @@ variable "entra_authorize_scopes" {
   default     = "openid email profile"
 }
 
-variable "entra_group_map" {
-  type        = map(string)
-  description = <<-EOT
-    Entra groups claim 값 → Cognito Claude_* 그룹 매핑.
-    키는 Entra Object ID(GUID) 또는 sAMAccountName/표시이름.
-    클라우드 전용 그룹은 sAMAccountName을 켜도 Object ID가 오는 경우가 많으므로 GUID를 반드시 넣는다.
-    값(Claude_* 그룹)은 effective_groups 에 자동 합쳐진다.
-  EOT
-  default     = {}
-}
-
 variable "enable_pre_token_generation" {
   type        = bool
   description = "Pre Token Generation Lambda 로 Claude_* 팀 그룹이 없을 때 default_team_group 을 토큰(및 Cognito 멤버십)에 주입한다."

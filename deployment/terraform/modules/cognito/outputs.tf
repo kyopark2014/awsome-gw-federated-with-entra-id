@@ -55,6 +55,16 @@ output "pre_token_generation_lambda_arn" {
   description = "Pre Token Generation Lambda ARN (비활성이면 null)"
 }
 
+output "entra_group_map_s3_bucket" {
+  value       = try(aws_s3_bucket.cognito_config[0].id, null)
+  description = "Entra→Claude_* 맵 JSON 을 두는 S3 버킷 (비활성이면 null)"
+}
+
+output "entra_group_map_s3_key" {
+  value       = try(local.entra_group_map_s3_key, null)
+  description = "Entra group map 객체 키 (entra_group_map.json)"
+}
+
 output "default_team_group" {
   value       = var.default_team_group
   description = "팀 그룹 미배정 시 주입되는 Cognito 그룹명"

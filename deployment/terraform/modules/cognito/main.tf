@@ -21,6 +21,8 @@
 #   - issuer URL: https://cognito-idp.{region}.amazonaws.com/{user_pool_id}
 # ==============================================================================
 
+data "aws_caller_identity" "current" {}
+
 locals {
   user_pool_name = "${var.project}-${var.environment}-userpool"
   # entra_client_secret 은 sensitive 라 boolean 표현에 넣으면 output 전체가 sensitive 가 된다.
@@ -30,15 +32,15 @@ locals {
     && var.entra_client_id != ""
     && var.entra_oidc_issuer != ""
   )
-  # default_team_group + Entra 매핑 대상 Claude_* 가 groups 목록에 반드시 포함되도록 합친다.
+  # Cognito User Group 시드. Entra 맵의 Claude_* 는 S3 맵 + Lambda AdminCreateGroup 으로 보강.
   effective_groups = distinct(concat(
     var.groups,
     [var.default_team_group],
-    values(var.entra_group_map),
   ))
-  identity_providers = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
-  # Pre Token Lambda 에 JSON 으로 전달 (키는 소문자 정규화는 Lambda 에서 수행)
-  entra_group_map_json = jsonencode(var.entra_group_map)
+  identity_providers         = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
+  cognito_config_bucket_name = "${var.project}-${var.environment}-cognito-config-${data.aws_caller_identity.current.account_id}"
+  entra_group_map_s3_key     = "entra_group_map.json"
+  entra_group_map_seed_path  = "${path.module}/lambda/pre_token_gen/entra_group_map.json"
 }
 
 # ------------------------------------------------------------------------------
@@ -276,7 +278,73 @@ resource "aws_cognito_user_group" "groups" {
 }
 
 # ------------------------------------------------------------------------------
-# Pre Token Generation Lambda — default team group 주입
+# Config S3 — Entra group map (Pre Token Lambda 가 런타임에 읽음)
+# ------------------------------------------------------------------------------
+resource "aws_s3_bucket" "cognito_config" {
+  count  = var.enable_pre_token_generation ? 1 : 0
+  bucket = local.cognito_config_bucket_name
+
+  tags = merge(var.tags, {
+    Name = local.cognito_config_bucket_name
+  })
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "cognito_config" {
+  count  = var.enable_pre_token_generation ? 1 : 0
+  bucket = aws_s3_bucket.cognito_config[0].id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "cognito_config" {
+  count  = var.enable_pre_token_generation ? 1 : 0
+  bucket = aws_s3_bucket.cognito_config[0].id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "cognito_config" {
+  count  = var.enable_pre_token_generation ? 1 : 0
+  bucket = aws_s3_bucket.cognito_config[0].id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_versioning" "cognito_config" {
+  count  = var.enable_pre_token_generation ? 1 : 0
+  bucket = aws_s3_bucket.cognito_config[0].id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# 초기 시드만 TF 가 올린다. 이후 팀 맵 갱신은 aws s3 cp (ignore_changes).
+resource "aws_s3_object" "entra_group_map" {
+  count  = var.enable_pre_token_generation ? 1 : 0
+  bucket = aws_s3_bucket.cognito_config[0].id
+  key    = local.entra_group_map_s3_key
+  source = local.entra_group_map_seed_path
+  etag   = filemd5(local.entra_group_map_seed_path)
+
+  content_type = "application/json"
+
+  lifecycle {
+    ignore_changes = [etag, content, content_type, source]
+  }
+}
+
+# ------------------------------------------------------------------------------
+# Pre Token Generation Lambda — Entra map (S3) + default team group 주입
 # ------------------------------------------------------------------------------
 data "archive_file" "pre_token_gen" {
   count       = var.enable_pre_token_generation ? 1 : 0
@@ -312,9 +380,17 @@ resource "aws_iam_role_policy" "pre_token_gen" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["cognito-idp:AdminAddUserToGroup"]
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:AdminAddUserToGroup",
+          "cognito-idp:CreateGroup",
+        ]
         Resource = "arn:aws:cognito-idp:${var.aws_region}:*:userpool/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "${aws_s3_bucket.cognito_config[0].arn}/${local.entra_group_map_s3_key}"
       },
       {
         Effect = "Allow"
@@ -343,17 +419,22 @@ resource "aws_lambda_function" "pre_token_gen" {
 
   environment {
     variables = {
-      OIDC_GROUP_PREFIX       = var.oidc_group_prefix
-      OIDC_DEFAULT_TEAM_GROUP = var.default_team_group
-      ADMIN_GROUP             = var.admin_group
-      ENTRA_GROUPS_ATTR       = "custom:entra_groups"
-      ENTRA_GROUP_MAP         = local.entra_group_map_json
+      OIDC_GROUP_PREFIX                 = var.oidc_group_prefix
+      OIDC_DEFAULT_TEAM_GROUP           = var.default_team_group
+      ADMIN_GROUP                       = var.admin_group
+      ENTRA_GROUPS_ATTR                 = "custom:entra_groups"
+      ENTRA_GROUP_MAP_S3_BUCKET         = aws_s3_bucket.cognito_config[0].id
+      ENTRA_GROUP_MAP_S3_KEY            = local.entra_group_map_s3_key
+      ENTRA_GROUP_MAP_CACHE_TTL_SECONDS = "60"
     }
   }
 
   tags = var.tags
 
-  depends_on = [aws_iam_role_policy.pre_token_gen]
+  depends_on = [
+    aws_iam_role_policy.pre_token_gen,
+    aws_s3_object.entra_group_map,
+  ]
 }
 
 resource "aws_lambda_permission" "pre_token_gen" {

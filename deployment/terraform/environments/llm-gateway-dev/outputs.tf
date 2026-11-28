@@ -117,6 +117,14 @@ output "cognito_pre_token_generation_lambda_arn" {
   value       = module.cognito.pre_token_generation_lambda_arn
   description = "Pre Token Generation Lambda ARN (비활성이면 null)"
 }
+output "cognito_entra_group_map_s3_bucket" {
+  value       = module.cognito.entra_group_map_s3_bucket
+  description = "Entra→Claude_* 맵 JSON S3 버킷"
+}
+output "cognito_entra_group_map_s3_key" {
+  value       = module.cognito.entra_group_map_s3_key
+  description = "Entra group map 객체 키"
+}
 
 # ─── admin-chat-agent (enable_chat_agent=true 일 때만) ───
 output "chat_agent_ecr_url" {

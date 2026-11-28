@@ -6,10 +6,11 @@ Entra ID (OIDC) federation can supply group membership via `groups` or, when
 sAMAccountName). Cognito stores the mapped claim on `custom:entra_groups`.
 This trigger:
 
-1. Maps Entra group values → Cognito `Claude_*` groups (ENTRA_GROUP_MAP)
-2. Merges with existing Cognito membership in groupsToOverride
-3. Best-effort AdminAddUserToGroup for newly mapped groups
-4. If still no parseable team group, injects DEFAULT_TEAM_GROUP
+1. Loads Entra→Claude_* map from S3 (cached)
+2. Maps Entra group values → Cognito `Claude_*` groups
+3. Merges with existing Cognito membership in groupsToOverride
+4. Best-effort CreateGroup + AdminAddUserToGroup for newly mapped groups
+5. If still no parseable team group, injects DEFAULT_TEAM_GROUP
 
 ClaudeAdmin alone does not count as a team group.
 """
@@ -19,6 +20,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any
 
 import boto3
@@ -43,21 +45,25 @@ GROUP_PREFIX = os.environ.get("OIDC_GROUP_PREFIX", "Claude_")
 DEFAULT_TEAM_GROUP = os.environ.get("OIDC_DEFAULT_TEAM_GROUP", "Claude_AWS_Users")
 ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "ClaudeAdmin")
 ENTRA_GROUPS_ATTR = os.environ.get("ENTRA_GROUPS_ATTR", "custom:entra_groups")
+ENTRA_GROUP_MAP_S3_BUCKET = os.environ.get("ENTRA_GROUP_MAP_S3_BUCKET", "").strip()
+ENTRA_GROUP_MAP_S3_KEY = os.environ.get("ENTRA_GROUP_MAP_S3_KEY", "entra_group_map.json").strip()
+try:
+    ENTRA_GROUP_MAP_CACHE_TTL_SECONDS = max(
+        0, int(os.environ.get("ENTRA_GROUP_MAP_CACHE_TTL_SECONDS", "60") or "60")
+    )
+except ValueError:
+    ENTRA_GROUP_MAP_CACHE_TTL_SECONDS = 60
 
 _idp = boto3.client("cognito-idp")
+_s3 = boto3.client("s3")
+
+# In-memory cache for S3 map (per warm container).
+_map_cache: dict[str, str] = {}
+_map_cache_etag: str | None = None
+_map_cache_loaded_at: float = 0.0
 
 
-def _load_entra_group_map() -> dict[str, str]:
-    """Parse ENTRA_GROUP_MAP JSON. Keys are matched case-insensitively."""
-    raw = os.environ.get("ENTRA_GROUP_MAP", "") or ""
-    raw = raw.strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as e:
-        logger.warning("pre_token.entra_group_map_invalid error=%s", e)
-        return {}
+def _normalize_group_map(data: Any) -> dict[str, str]:
     if not isinstance(data, dict):
         logger.warning("pre_token.entra_group_map_not_object type=%s", type(data).__name__)
         return {}
@@ -68,6 +74,77 @@ def _load_entra_group_map() -> dict[str, str]:
         if key and val:
             out[key.lower()] = val
     return out
+
+
+def _fetch_entra_group_map_from_s3() -> tuple[dict[str, str], str | None]:
+    """Return (map, etag). Uses If-None-Match when a cached etag exists."""
+    if not ENTRA_GROUP_MAP_S3_BUCKET:
+        logger.warning("pre_token.entra_group_map_s3_bucket_unset")
+        return {}, None
+
+    kwargs: dict[str, Any] = {
+        "Bucket": ENTRA_GROUP_MAP_S3_BUCKET,
+        "Key": ENTRA_GROUP_MAP_S3_KEY,
+    }
+    if _map_cache_etag:
+        kwargs["IfNoneMatch"] = _map_cache_etag
+
+    try:
+        resp = _s3.get_object(**kwargs)
+    except ClientError as e:
+        code = (e.response.get("Error") or {}).get("Code", "")
+        # 304 Not Modified — keep existing cache
+        if code in ("304", "NotModified", "PreconditionFailed") and _map_cache:
+            return _map_cache, _map_cache_etag
+        logger.warning(
+            "pre_token.entra_group_map_s3_get_failed bucket=%s key=%s error=%s",
+            ENTRA_GROUP_MAP_S3_BUCKET,
+            ENTRA_GROUP_MAP_S3_KEY,
+            e,
+        )
+        return {}, None
+
+    body = resp["Body"].read()
+    etag = (resp.get("ETag") or "").strip('"') or None
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        logger.warning("pre_token.entra_group_map_s3_invalid_json error=%s", e)
+        return {}, etag
+    return _normalize_group_map(data), etag
+
+
+def _load_entra_group_map() -> dict[str, str]:
+    """Load Entra→Claude_* map from S3 with TTL cache; fall back to last good cache."""
+    global _map_cache, _map_cache_etag, _map_cache_loaded_at
+
+    now = time.monotonic()
+    if _map_cache and (now - _map_cache_loaded_at) < ENTRA_GROUP_MAP_CACHE_TTL_SECONDS:
+        return _map_cache
+
+    fresh, etag = _fetch_entra_group_map_from_s3()
+    if fresh:
+        _map_cache = fresh
+        _map_cache_etag = etag or _map_cache_etag
+        _map_cache_loaded_at = now
+        logger.info(
+            "pre_token.entra_group_map_loaded entries=%s etag=%s",
+            len(_map_cache),
+            _map_cache_etag,
+        )
+        return _map_cache
+
+    # S3 miss/error: keep last successful cache if any.
+    if _map_cache:
+        _map_cache_loaded_at = now
+        logger.warning(
+            "pre_token.entra_group_map_using_stale_cache entries=%s",
+            len(_map_cache),
+        )
+        return _map_cache
+
+    _map_cache_loaded_at = now
+    return {}
 
 
 def _is_team_group(name: str) -> bool:
@@ -149,7 +226,28 @@ def _map_entra_to_cognito(entra_groups: list[str], group_map: dict[str, str]) ->
     return mapped
 
 
+def _ensure_cognito_group(user_pool_id: str, group: str) -> None:
+    """Create Cognito group if missing (best-effort)."""
+    try:
+        _idp.create_group(
+            UserPoolId=user_pool_id,
+            GroupName=group,
+            Description="LLM Gateway team mapping group (auto)",
+        )
+        logger.info("pre_token.created_group group=%s", group)
+    except ClientError as e:
+        code = (e.response.get("Error") or {}).get("Code", "")
+        if code in ("GroupExistsException", "AliasExistsException"):
+            return
+        logger.warning(
+            "pre_token.create_group_failed group=%s error=%s",
+            group,
+            e,
+        )
+
+
 def _ensure_cognito_membership(user_pool_id: str, username: str, group: str) -> None:
+    _ensure_cognito_group(user_pool_id, group)
     try:
         _idp.admin_add_user_to_group(
             UserPoolId=user_pool_id,

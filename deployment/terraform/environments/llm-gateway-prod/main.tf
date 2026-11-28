@@ -216,7 +216,6 @@ module "cognito" {
   entra_client_id              = var.cognito_entra_client_id
   entra_client_secret          = var.cognito_entra_client_secret
   entra_oidc_issuer            = var.cognito_entra_oidc_issuer
-  entra_group_map              = var.cognito_entra_group_map
   enable_pre_token_generation  = var.enable_cognito_pre_token_generation
   default_team_group           = var.cognito_default_team_group
 

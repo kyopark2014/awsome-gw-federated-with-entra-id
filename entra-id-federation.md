@@ -118,15 +118,25 @@ https://<COGNITO_DOMAIN>.auth.<REGION>.amazoncognito.com/oauth2/idpresponse
 
 여기까지면 Application (client) ID, Client secret, Directory (tenant) ID가 준비됩니다.
 
-### 5) 선택적 클레임 (그룹)
+### 5) 선택적 클레임 (email · 그룹)
 
-**토큰 구성** → **그룹 클레임 추가**로 그룹 정보를 토큰에 실을 수 있습니다.
+**토큰 구성**에서 먼저 **선택적 클레임 추가**, 이어서 **그룹 클레임 추가**를 설정합니다.
 
-![토큰 구성 — 그룹 클레임](docs/entra-id/img_b09c6234e7ce4ae3b33e197794d1950d.png)
+![토큰 구성 — 선택적 클레임 / 그룹 클레임](docs/entra-id/img_b09c6234e7ce4ae3b33e197794d1950d.png)
 
-**애플리케이션에 할당된 그룹**을 선택한 뒤, ID 토큰 속성에서 **그룹을 역할 클레임으로 내보내기**를 켭니다. 이 옵션이 있어야 Entra가 그룹을 `roles` claim으로 내보내고, Cognito attribute mapping이 `roles` → `custom:entra_groups`로 받을 수 있습니다.
+#### 5-1) 선택적 클레임 — ID · email
+
+**선택적 클레임 추가**에서 토큰 형식으로 **ID**를 고르고, 클레임 목록에서 **email**을 선택한 뒤 **추가**를 누릅니다. Cognito User Pool은 `email`이 필수라, Entra 토큰에 `email`이 없으면 federation이 `attributes required: [email]`로 거절됩니다. (`*.onmicrosoft.com` / `#EXT#` 게스트처럼 프로필에 메일이 비는 계정은 이 클레임을 켜도 값이 없을 수 있으니, 사용자에 mail/email이 있는지 함께 확인하세요.)
+
+![선택적 클레임 — ID + email](docs/entra-id/img_a2710ccb2b4e4392b5f0fc30a90e1f8e.png)
+
+#### 5-2) 그룹 클레임 — sAMAccountName · 역할 클레임
+
+다시 **그룹 클레임 추가**를 연 뒤 **애플리케이션에 할당된 그룹**을 선택합니다.
 
 ![그룹 클레임 — 애플리케이션에 할당된 그룹](docs/entra-id/img_5869f41d648f4278b7f2fc458d0910e0.png)
+
+**유형별 토큰 속성 사용자 지정**의 **ID**에서 **sAMAccountName**을 고르고, **그룹을 역할 클레임으로 내보내기**를 켭니다. 이 옵션이 있어야 Entra가 그룹을 `roles` claim으로 내보내고, Cognito attribute mapping이 `roles` → `custom:entra_groups`로 받을 수 있습니다.
 
 ![그룹을 역할 클레임으로 내보내기](docs/entra-id/img_40b1de2e9d534e8d921822d5e8332a75.png)
 
@@ -140,7 +150,7 @@ https://<COGNITO_DOMAIN>.auth.<REGION>.amazoncognito.com/oauth2/idpresponse
 
 ![groupMembershipClaims = SecurityGroup](docs/entra-id/img_873067172cf042e2af0fb11e3951a2e0.png)
 
-> **그룹을 역할 클레임으로 내보내기**가 켜져 있으면 Entra claim 이름은 `roles`입니다 — Cognito는 `roles` → `custom:entra_groups`로 저장합니다. Pre Token Lambda가 `cognito_entra_group_map`(Object ID / sAMAccountName → `Claude_*`)으로 변환합니다. 클라우드 전용 그룹은 sAMAccountName을 켜도 **Object ID**(GUID)가 오는 경우가 많으므로 매핑에 GUID를 넣으세요.
+> **그룹을 역할 클레임으로 내보내기**가 켜져 있으면 Entra claim 이름은 `roles`입니다 — Cognito는 `roles` → `custom:entra_groups`로 저장합니다. Pre Token Lambda가 S3 `entra_group_map.json`(Object ID / sAMAccountName → `Claude_*`)으로 변환합니다. 클라우드 전용 그룹은 sAMAccountName을 켜도 **Object ID**(GUID)가 오는 경우가 많으므로 매핑에 GUID를 넣으세요.
 
 ---
 
@@ -152,10 +162,11 @@ federation과 Pre Token Generation을 위해 **Cognito 모듈**과 **환경(prod
 
 | 경로 | 역할 |
 |------|------|
-| `deployment/terraform/modules/cognito/main.tf` | Entra OIDC IdP, `effective_groups`, Pre Token Lambda + IAM, User Pool `lambda_config` V2_0, app client IdP 목록 |
+| `deployment/terraform/modules/cognito/main.tf` | Entra OIDC IdP, config S3, Pre Token Lambda + IAM, User Pool `lambda_config` V2_0, app client IdP 목록 |
 | `deployment/terraform/modules/cognito/variables.tf` | `enable_entra_federation`, `entra_*`, `enable_pre_token_generation`, `default_team_group`, … |
-| `deployment/terraform/modules/cognito/outputs.tf` | `entra_federation_enabled`, `pre_token_generation_lambda_arn`, `oauth_idpresponse_uri`, `default_team_group` |
+| `deployment/terraform/modules/cognito/outputs.tf` | `entra_federation_enabled`, `pre_token_generation_lambda_arn`, `entra_group_map_s3_*`, `oauth_idpresponse_uri` |
 | `deployment/terraform/modules/cognito/lambda/pre_token_gen/handler.py` | Lambda 소스 ([아래 절](#pre-token-generation-lambda)) |
+| `deployment/terraform/modules/cognito/lambda/pre_token_gen/entra_group_map.json` | Entra→Claude_* 맵 시드 (이후 갱신은 S3 `aws s3 cp`) |
 | `deployment/terraform/environments/llm-gateway-{prod,dev}/variables.tf` | env 접두 `cognito_entra_*` / `cognito_default_team_group` 등 |
 | `deployment/terraform/environments/llm-gateway-{prod,dev}/main.tf` | `module.cognito`에 변수 전달 |
 | `deployment/terraform/environments/llm-gateway-{prod,dev}/outputs.tf` | federation / Lambda ARN / default team 출력 |
@@ -315,19 +326,30 @@ cognito_default_team_group          = "Claude_AWS_Users"
 
 ## Pre Token Generation Lambda
 
-Entra federation은 신원(`email` / `name` / `sub`)과 (토큰 구성에서 켠 경우) `groups`→`custom:entra_groups`를 넘깁니다.  
-Pre Token Generation trigger는 **id/access 토큰을 발급하기 직전**에 Cognito가 호출하는 Lambda로, `ENTRA_GROUP_MAP`으로 Entra 그룹을 `Claude_*`에 매핑하고, 그래도 파싱 가능한 팀 그룹이 없으면 기본 팀 `Claude_AWS_Users`를 토큰(및 멤버십)에 넣습니다.
+Entra federation은 신원(`email` / `name` / `sub`)과 함께, 토큰 구성에서 그룹 클레임(+ **그룹을 역할 클레임으로 내보내기**)을 켠 경우 Entra **그룹 Object ID**(또는 sAMAccountName)를 `roles` claim으로 넘깁니다. Cognito IdP attribute mapping이 이를 **`custom:entra_groups`**에 저장하고, Pre Token Generation Lambda가 event의 `request.userAttributes["custom:entra_groups"]`에서 읽어 **S3 `entra_group_map.json`**으로 Cognito `Claude_*` 그룹에 매핑합니다. 매핑 후에도 파싱 가능한 팀 그룹이 없으면 기본 팀 `Claude_AWS_Users`를 토큰(및 멤버십)에 넣습니다.
+
+경로 요약:
+
+```text
+Entra roles (그룹 Object ID / sAMAccountName)
+  → Cognito attribute mapping → custom:entra_groups
+  → Pre Token Lambda
+       ├─ S3 entra_group_map.json (캐시 TTL ~60s)
+       └─ map → Claude_*  (groupsToOverride; 그룹 없으면 CreateGroup)
+```
 
 ### 파일·배포 위치
 
 | 구분 | 경로 / 이름 |
 |------|-------------|
 | 소스 | [`deployment/terraform/modules/cognito/lambda/pre_token_gen/handler.py`](./deployment/terraform/modules/cognito/lambda/pre_token_gen/handler.py) |
+| 맵 시드 | [`…/pre_token_gen/entra_group_map.json`](./deployment/terraform/modules/cognito/lambda/pre_token_gen/entra_group_map.json) (최초 S3 업로드; 이후 CLI로 갱신) |
 | 패키징 | 같은 디렉터리 `handler.zip` (`archive_file`이 `handler.py`만 zip) |
-| Terraform | `modules/cognito/main.tf` — `aws_lambda_function.pre_token_gen`, User Pool `lambda_config.pre_token_generation_config` **V2_0** |
+| Terraform | `modules/cognito/main.tf` — config S3 + `aws_lambda_function.pre_token_gen`, User Pool `lambda_config` **V2_0** |
 | 함수명 (prod) | `llm-gateway-prod-cognito-pre-token` |
 | 핸들러 | `handler.handler` (runtime `python3.12`) |
 | 로그 | `/aws/lambda/llm-gateway-prod-cognito-pre-token` |
+| S3 (prod) | `terraform output -raw cognito_entra_group_map_s3_bucket` / key `entra_group_map.json` |
 
 환경 변수 (Terraform이 주입):
 
@@ -336,27 +358,51 @@ Pre Token Generation trigger는 **id/access 토큰을 발급하기 직전**에 C
 | `OIDC_GROUP_PREFIX` | `Claude_` | 팀 그룹 판별 prefix |
 | `OIDC_DEFAULT_TEAM_GROUP` | `Claude_AWS_Users` | 팀 그룹 없을 때 주입할 이름 |
 | `ADMIN_GROUP` | `ClaudeAdmin` | 예약(팀 판별에는 미사용 — `ClaudeAdmin`만으로는 팀으로 안 침) |
+| `ENTRA_GROUPS_ATTR` | `custom:entra_groups` | Entra 그룹 claim이 저장된 Cognito user attribute 이름 |
+| `ENTRA_GROUP_MAP_S3_BUCKET` | (모듈 버킷) | 맵 JSON 버킷 |
+| `ENTRA_GROUP_MAP_S3_KEY` | `entra_group_map.json` | 맵 객체 키 |
+| `ENTRA_GROUP_MAP_CACHE_TTL_SECONDS` | `60` | 인메모리 캐시 TTL |
 
-IAM: `cognito-idp:AdminAddUserToGroup` + CloudWatch Logs.
+IAM: `s3:GetObject` + `cognito-idp:CreateGroup` + `AdminAddUserToGroup` + CloudWatch Logs.
+
+### 팀 맵 갱신 (apply 불필요)
+
+```bash
+# 로컬에서 JSON 수정 후
+BUCKET=$(terraform -chdir=deployment/terraform/environments/llm-gateway-prod output -raw cognito_entra_group_map_s3_bucket)
+aws s3 cp deployment/terraform/modules/cognito/lambda/pre_token_gen/entra_group_map.json \
+  "s3://${BUCKET}/entra_group_map.json" \
+  --region ap-northeast-2
+```
+
+최대 약 60초(웜 컨테이너 캐시) 후 다음 로그인부터 반영됩니다. Cognito `Claude_*` 그룹이 없으면 Lambda가 `CreateGroup`으로 만듭니다.
 
 ### 처리 흐름
 
 ```text
 Cognito Hosted UI / token endpoint
         │  인증 성공 (Entra federated 포함)
+        │  IdP mapping: roles → custom:entra_groups
         ▼
 Pre Token Generation (V2_0)  →  Lambda handler(event)
         │
         ├─ CloudWatch: pre_token.event_in  (전체 event JSON)
-        ├─ groups = request.groupConfiguration.groupsToOverride
-        │            (없으면 request.claims["cognito:groups"])
+        ├─ cognito_in = request.groupConfiguration.groupsToOverride
+        │               (없으면 request.claims["cognito:groups"])
+        ├─ entra_raw  = request.userAttributes["custom:entra_groups"]
+        │               (예: '["eab8edd1-4406-4647-b0a1-716ebc0623a3"]')
+        ├─ group_map  = S3 entra_group_map.json (캐시)
+        ├─ mapped     = group_map[entra_raw] → Claude_*
+        ├─ out        = merge(cognito_in, mapped)
+        ├─ 새로 매핑된 Claude_* → CreateGroup(if missing) + AdminAddUserToGroup
         │
         ├─ 팀 그룹 있음?  (Claude_<team> 또는 Claude_<dept>_<team>)
-        │     YES → 그대로 return  (pre_token.team_group_present)
-        │     NO  → groups + DEFAULT_TEAM_GROUP
-        │            AdminAddUserToGroup(best-effort)
-        │            response.claimsAndScopeOverrideDetails
-        │              .groupOverrideDetails.groupsToOverride = out
+        │     YES → out 그대로 (pre_token.entra_team_mapped / team_group_present)
+        │     NO  → out + DEFAULT_TEAM_GROUP + AdminAddUserToGroup
+        │
+        ├─ out ≠ cognito_in 이면
+        │     response.claimsAndScopeOverrideDetails
+        │       .groupOverrideDetails.groupsToOverride = out
         │
         └─ CloudWatch: pre_token.event_out
                 ▼
@@ -367,7 +413,7 @@ Cognito가 id_token / access_token 발급  (cognito:groups = override 반영)
 
 ### Cognito가 넘기는 주요 값 (event)
 
-실제 Entra 로그인 시 CloudWatch `pre_token.event_in`에 남는 형태(요약):
+실제 Entra 로그인 시 CloudWatch `pre_token.event_in`에 남는 형태(요약). **`custom:entra_groups`에 Entra 그룹 Object ID가 JSON 배열 문자열로 실립니다:**
 
 ```json
 {
@@ -386,11 +432,14 @@ Cognito가 id_token / access_token 발급  (cognito:groups = override 반영)
       "name": "Display Name",
       "email_verified": "false",
       "cognito:user_status": "EXTERNAL_PROVIDER",
-      "identities": "[{\"providerName\":\"EntraID\",\"providerType\":\"OIDC\",...}]"
+      "identities": "[{\"providerName\":\"EntraID\",\"providerType\":\"OIDC\",...}]",
+      "custom:entra_groups": "[\"690e0d34-6390-4719-a158-cc717d990407\"]"
     },
     "groupConfiguration": {
       "groupsToOverride": [
-        "ap-northeast-2_hFimiyp7i_EntraID"
+        "ClaudeAdmin",
+        "ap-northeast-2_hFimiyp7i_EntraID",
+        "Claude_AWS_Users"
       ],
       "iamRolesToOverride": [],
       "preferredRole": null
@@ -406,12 +455,18 @@ Cognito가 id_token / access_token 발급  (cognito:groups = override 반영)
 | 필드 | 용도 |
 |------|------|
 | `userPoolId` / `userName` | `AdminAddUserToGroup` 대상 |
-| `request.userAttributes` | 신원(로깅·디버그). 그룹 판별에는 쓰지 않음 |
-| `request.groupConfiguration.groupsToOverride` | **현재 Cognito 멤버십 기반 그룹 목록** (Lambda가 읽고/덮어씀) |
+| `request.userAttributes.email` / `name` / `sub` | 신원 |
+| `request.userAttributes["custom:entra_groups"]` | **Entra 그룹 ID(Object ID) 또는 sAMAccountName** — Cognito가 `roles` claim을 저장한 값. Lambda가 파싱·매핑 |
+| `request.groupConfiguration.groupsToOverride` | **현재 Cognito 멤버십** 기반 그룹 목록 (매핑 결과와 merge 후 override) |
 | `callerContext.clientId` | 어느 app client로 로그인했는지 |
 | `response` | V2_0에서 `claimsAndScopeOverrideDetails.groupOverrideDetails`에 override 기록 |
 
-첫 Entra 로그인 직후 `groupsToOverride`는 보통 IdP 자동 그룹 `{poolId}_EntraID`만 있습니다. 콘솔에서 `ClaudeAdmin` / `Claude_AWS-AI-Specialist`를 붙이면 이후 호출에 함께 실립니다.
+`custom:entra_groups`가 비어 있거나 없으면(그룹 클레임 미설정·매핑 누락) Lambda는 Cognito 멤버십만 보고, 팀 그룹이 없을 때 `Claude_AWS_Users`를 주입합니다. 클라우드 전용 그룹은 sAMAccountName을 켜도 **Object ID(GUID)** 가 오는 경우가 많으므로 S3 맵 키에 GUID를 넣으세요.
+
+
+
+
+
 
 ### 핵심 로직 (코드)
 
@@ -420,6 +475,7 @@ Cognito가 id_token / access_token 발급  (cognito:groups = override 반영)
 ```python
 GROUP_PREFIX = os.environ.get("OIDC_GROUP_PREFIX", "Claude_")
 DEFAULT_TEAM_GROUP = os.environ.get("OIDC_DEFAULT_TEAM_GROUP", "Claude_AWS_Users")
+ENTRA_GROUPS_ATTR = os.environ.get("ENTRA_GROUPS_ATTR", "custom:entra_groups")
 
 def _is_team_group(name: str) -> bool:
     if not name.startswith(GROUP_PREFIX):
@@ -441,19 +497,18 @@ handler 요약:
 ```python
 def handler(event, context):
     _log_event("event_in", event)
-    groups = _current_groups(event)          # groupConfiguration.groupsToOverride
-    if any(_is_team_group(g) for g in groups):
-        logger.info("pre_token.team_group_present groups=%s", groups)
-        _log_event("event_out", event)
-        return event                         # override 없이 통과
-
-    out = [g for g in groups if g != DEFAULT_TEAM_GROUP]
-    out.append(DEFAULT_TEAM_GROUP)
-    _ensure_cognito_membership(              # best-effort: AdminAddUserToGroup
-        event["userPoolId"], event["userName"], DEFAULT_TEAM_GROUP
-    )
-    logger.info("pre_token.injected_default_team from=%s to=%s", groups, out)
-    result = _set_groups_override(event, out)  # V2_0 response에 groupsToOverride
+    groups = _current_groups(event)                    # Cognito 멤버십
+    entra_raw = _entra_groups_from_event(event)        # custom:entra_groups
+    mapped = _map_entra_to_cognito(entra_raw, _load_entra_group_map())  # S3+cache
+    out = _merge_unique(groups, mapped)
+    # 새로 매핑된 Claude_* → CreateGroup(if needed) + AdminAddUserToGroup
+    if not any(_is_team_group(g) for g in out):
+        out.append(DEFAULT_TEAM_GROUP)
+        _ensure_cognito_membership(...)
+    if out != groups:
+        result = _set_groups_override(event, out)
+    else:
+        result = event
     _log_event("event_out", result)
     return result
 ```
@@ -462,7 +517,7 @@ V2_0 override 기록 위치:
 
 ```python
 event["response"]["claimsAndScopeOverrideDetails"]["groupOverrideDetails"] = {
-    "groupsToOverride": ["…_EntraID", "Claude_AWS_Users"],
+    "groupsToOverride": ["…_EntraID", "Claude_Development", "Claude_AWS_Users"],
     "iamRolesToOverride": [],
     "preferredRole": None,
 }
@@ -470,12 +525,12 @@ event["response"]["claimsAndScopeOverrideDetails"]["groupOverrideDetails"] = {
 
 ### 동작 예시
 
-| 입력 `groupsToOverride` | 결과 |
-|-------------------------|------|
-| `["…_EntraID"]` | `["…_EntraID", "Claude_AWS_Users"]` 주입 + 멤버십 추가 |
-| `["…_EntraID", "Claude_AWS_Users"]` | 변경 없음 (`team_group_present`) |
-| `["ClaudeAdmin", "…_EntraID"]` | Admin만으로는 팀 아님 → `Claude_AWS_Users` 추가 |
-| `["ClaudeAdmin", "Claude_AWS-AI-Specialist", "…_EntraID"]` | 팀 있음 → 변경 없음 |
+| `custom:entra_groups` | Cognito `groupsToOverride` (입력) | S3 맵 | 결과 |
+|------------------------|-----------------------------------|-------|------|
+| `["eab8edd1-…"]` | `["…_EntraID"]` | `{eab8edd1-…: Claude_Development}` | `["…_EntraID", "Claude_Development"]` + 멤버십 추가 |
+| 없음 / 빈 값 | `["…_EntraID"]` | (무관) | `["…_EntraID", "Claude_AWS_Users"]` 주입 |
+| `["eab8edd1-…"]` | `["…_EntraID", "Claude_Development"]` | 동일 매핑 | 변경 없음 (`team_group_present`) |
+| 없음 | `["ClaudeAdmin", "…_EntraID"]` | (무관) | Admin만으로는 팀 아님 → `Claude_AWS_Users` 추가 |
 
 CloudWatch에서 확인:
 
@@ -486,7 +541,7 @@ aws logs filter-log-events \
   --start-time $(($(date +%s)*1000 - 3600000))
 ```
 
-`pre_token.event_in` / `pre_token.event_out`에 전체 event JSON이, `injected_default_team` / `team_group_present`에 그룹 전후가 남습니다.
+`pre_token.event_in`의 `custom:entra_groups`에 그룹 Object ID가, `pre_token.entra_groups` 로그에 `raw=` / `mapped=` 가, `event_out` / `injected_default_team` / `entra_team_mapped`에 그룹 전후가 남습니다.
 
 ---
 
@@ -502,12 +557,9 @@ cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>
 
 enable_cognito_pre_token_generation = true
 cognito_default_team_group          = "Claude_AWS_Users"
-
-cognito_entra_group_map = {
-  "<ENTRA_DEV_GROUP_OBJECT_ID>"   = "Claude_Development"
-  "<ENTRA_SALES_GROUP_OBJECT_ID>" = "Claude_Sales"
-}
 ```
+
+Entra→Claude_* 맵은 tfvars가 아니라 **S3** `entra_group_map.json`입니다. Terraform apply 시 시드 파일을 한 번 올리고, 이후 팀 추가는 `aws s3 cp`만 하면 됩니다 ([팀 맵 갱신](#팀-맵-갱신-apply-불필요)).
 
 기존 User Pool에 `custom:entra_groups` 추가(schema 블록 대신 — 풀 재생성 방지):
 
@@ -522,6 +574,7 @@ aws cognito-idp add-custom-attributes \
 cd deployment/terraform/environments/llm-gateway-prod
 terraform apply
 terraform output -raw cognito_oauth_idpresponse_uri
+terraform output -raw cognito_entra_group_map_s3_bucket
 ```
 
 모듈 쪽 IdP·Lambda 구현 상세는 [Terraform 준비](#terraform-준비)를 참고합니다.
@@ -532,7 +585,7 @@ terraform output -raw cognito_oauth_idpresponse_uri
 | provider_type | `OIDC` |
 | attribute_mapping | `email←email`, `name←name`, `username←sub`, `custom:entra_groups←roles` (`emit_as_roles` 기준; 끄면 `groups`) |
 | authorize_scopes | `openid email profile` |
-| entra_group_map | Entra Object ID / sAMAccountName → `Claude_*` (Pre Token `ENTRA_GROUP_MAP`) |
+| entra_group_map | S3 `entra_group_map.json` (Object ID / sAMAccountName → `Claude_*`) |
 | groupMembershipClaims | Free: `SecurityGroup` 테스트 / P1: `ApplicationGroup` + Enterprise App 그룹 할당 |
 
 ---
@@ -542,7 +595,7 @@ terraform output -raw cognito_oauth_idpresponse_uri
 | 주제 | 동작 |
 |------|------|
 | Entra 조직명 / tenant display name | Cognito 매핑에 없어 토큰에 안 옴 |
-| Entra directory groups | `custom:entra_groups`로 저장된 뒤 `cognito_entra_group_map`으로 `Claude_*` 변환 |
+| Entra directory groups | `custom:entra_groups` → S3 맵으로 `Claude_*` 변환 |
 | Cognito IdP 자동 그룹 | `{userPoolId}_EntraID` |
 | 팀 그룹 없을 때 | Pre Token Lambda가 `Claude_AWS_Users` 주입 |
 | email 필수 | User Pool `email` required — Entra에 mail/email claim 필요 |
