@@ -30,9 +30,15 @@ locals {
     && var.entra_client_id != ""
     && var.entra_oidc_issuer != ""
   )
-  # default_team_group 이 groups 목록에 반드시 포함되도록 합친다.
-  effective_groups = distinct(concat(var.groups, [var.default_team_group]))
+  # default_team_group + Entra 매핑 대상 Claude_* 가 groups 목록에 반드시 포함되도록 합친다.
+  effective_groups = distinct(concat(
+    var.groups,
+    [var.default_team_group],
+    values(var.entra_group_map),
+  ))
   identity_providers = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
+  # Pre Token Lambda 에 JSON 으로 전달 (키는 소문자 정규화는 Lambda 에서 수행)
+  entra_group_map_json = jsonencode(var.entra_group_map)
 }
 
 # ------------------------------------------------------------------------------
@@ -110,6 +116,13 @@ resource "aws_cognito_user_pool" "this" {
     Name        = local.user_pool_name
     Environment = var.environment
   })
+
+  # custom:entra_groups 등은 add-custom-attributes 로 기존 풀에 추가한다.
+  # schema 블록에 넣거나 drift 를 맞추려 하면 "cannot modify or remove schema items" /
+  # 풀 재생성 위험이 있으므로 schema 는 TF 에서 무시한다.
+  lifecycle {
+    ignore_changes = [schema]
+  }
 }
 
 # ------------------------------------------------------------------------------
@@ -141,10 +154,17 @@ resource "aws_cognito_identity_provider" "entra" {
     authorize_scopes          = var.entra_authorize_scopes
   }
 
+  # Entra 그룹 클레임: 토큰 구성에서 "그룹을 역할 클레임으로 내보내기"(emit_as_roles)가
+  # 켜져 있으면 claim 이름이 groups 가 아니라 roles 이다.
+  # custom:entra_groups 는 User Pool 에 add-custom-attributes 로 미리 있어야 한다
+  # (schema 블록에 넣으면 기존 풀 재생성 위험이 있어 CLI/API 로 분리).
+  # Free 플랜은 Enterprise App 에 그룹 할당 불가 → Manifest groupMembershipClaims=SecurityGroup
+  # 으로 사용자가 속한 보안 그룹을 토큰에 싣는다 (ApplicationGroup 은 P1 필요).
   attribute_mapping = {
-    email    = "email"
-    username = "sub"
-    name     = "name"
+    email                 = "email"
+    username              = "sub"
+    name                  = "name"
+    "custom:entra_groups" = "roles"
   }
 }
 
@@ -189,7 +209,7 @@ resource "aws_cognito_user_pool_client" "cli" {
     "ALLOW_USER_PASSWORD_AUTH", # admin 이 직접 사용자 생성 후 임시 PW 사용
   ]
 
-  read_attributes  = ["email", "email_verified", "name"]
+  read_attributes  = ["email", "email_verified", "name", "custom:entra_groups"]
   write_attributes = ["email", "name"]
 
   depends_on = [aws_cognito_identity_provider.entra]
@@ -239,7 +259,7 @@ resource "aws_cognito_user_pool_client" "admin_ui" {
     "ALLOW_REFRESH_TOKEN_AUTH",
   ]
 
-  read_attributes = ["email", "email_verified", "name"]
+  read_attributes = ["email", "email_verified", "name", "custom:entra_groups"]
 
   depends_on = [aws_cognito_identity_provider.entra]
 }
@@ -326,6 +346,8 @@ resource "aws_lambda_function" "pre_token_gen" {
       OIDC_GROUP_PREFIX       = var.oidc_group_prefix
       OIDC_DEFAULT_TEAM_GROUP = var.default_team_group
       ADMIN_GROUP             = var.admin_group
+      ENTRA_GROUPS_ATTR       = "custom:entra_groups"
+      ENTRA_GROUP_MAP         = local.entra_group_map_json
     }
   }
 

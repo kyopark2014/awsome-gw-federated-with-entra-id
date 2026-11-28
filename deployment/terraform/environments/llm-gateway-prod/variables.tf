@@ -316,6 +316,12 @@ variable "cognito_entra_oidc_issuer" {
   default     = ""
 }
 
+variable "cognito_entra_group_map" {
+  description = "Entra groups claim(Object ID 또는 sAMAccountName) → Cognito Claude_* 그룹 매핑. Pre Token Lambda ENTRA_GROUP_MAP."
+  type        = map(string)
+  default     = {}
+}
+
 variable "enable_cognito_pre_token_generation" {
   description = "Pre Token Generation Lambda — Claude_* 팀 그룹 없으면 cognito_default_team_group 주입."
   type        = bool

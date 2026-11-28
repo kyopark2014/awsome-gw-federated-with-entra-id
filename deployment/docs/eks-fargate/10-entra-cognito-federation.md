@@ -31,14 +31,15 @@ sequenceDiagram
 
 ## 전제 (Entra와 그룹)
 
-Entra OIDC 기본 클레임에는 Cognito `Claude_*` 그룹이 **없다**. 따라서:
+Entra OIDC는 토큰 구성에서 그룹 클레임을 켜야 `groups`가 온다. Cognito는 이를 `custom:entra_groups`에 저장하고, Pre Token Lambda가 `cognito_entra_group_map`으로 `Claude_*`로 변환한다.
 
-1. Cognito에 이미 배정된 Groups (`Claude_*`, `ClaudeAdmin`)가 있으면 그대로 토큰에 유지
-2. `Claude_*` 팀 그룹이 **하나도 없으면** `Claude_AWS_Users` 주입
+1. Entra `groups` → `custom:entra_groups` → 매핑된 `Claude_*`를 `groupsToOverride`에 병합
+2. Cognito에 이미 배정된 Groups (`Claude_*`, `ClaudeAdmin`)는 유지
+3. 매핑 후에도 `Claude_*` 팀 그룹이 **하나도 없으면** `Claude_AWS_Users` 주입
 
 `Claude_AWS_Users` 파싱 결과: 부서 `AWS` + 팀 `Users`.
 
-**주의:** `rejectUnmatchedGroups: true`일 때 예전 fallback은 시드 UUID `DEFAULT_TEAM_ID`였다. named fallback(`OIDC_DEFAULT_TEAM_GROUP`)이 본체 방어선이고, **Pre Token Lambda 주입이 1차 경로**다.
+**주의:** 클라우드 전용 Entra 그룹은 sAMAccountName을 선택해도 Object ID가 올 수 있다. 매핑 키에 GUID를 넣는다. `rejectUnmatchedGroups: true`일 때 named fallback(`OIDC_DEFAULT_TEAM_GROUP`)이 본체 방어선이고, **Pre Token Lambda 주입이 1차 경로**다.
 
 ## 구현 구성
 

@@ -118,24 +118,29 @@ https://<COGNITO_DOMAIN>.auth.<REGION>.amazoncognito.com/oauth2/idpresponse
 
 여기까지면 Application (client) ID, Client secret, Directory (tenant) ID가 준비됩니다.
 
-### 5) 선택적 클레임 (그룹 · email)
+### 5) 선택적 클레임 (그룹)
 
 **토큰 구성** → **그룹 클레임 추가**로 그룹 정보를 토큰에 실을 수 있습니다.
 
 ![토큰 구성 — 그룹 클레임](docs/entra-id/img_b09c6234e7ce4ae3b33e197794d1950d.png)
 
-**애플리케이션에 할당된 그룹**을 선택하고 추가합니다.
+**애플리케이션에 할당된 그룹**을 선택한 뒤, ID 토큰 속성에서 **그룹을 역할 클레임으로 내보내기**를 켭니다. 이 옵션이 있어야 Entra가 그룹을 `roles` claim으로 내보내고, Cognito attribute mapping이 `roles` → `custom:entra_groups`로 받을 수 있습니다.
 
-![그룹 클레임 추가](docs/entra-id/img_5869f41d648f4278b7f2fc458d0910e0.png)
+![그룹 클레임 — 애플리케이션에 할당된 그룹](docs/entra-id/img_5869f41d648f4278b7f2fc458d0910e0.png)
 
-**선택적 클레임**에서 액세스 토큰 형식에 **email**을 추가합니다.  
-(`*.onmicrosoft.com` managed 사용자처럼 `email` claim이 비면 Cognito가 `attributes required: [email]`로 거절합니다.)
+![그룹을 역할 클레임으로 내보내기](docs/entra-id/img_40b1de2e9d534e8d921822d5e8332a75.png)
 
-![email 선택적 클레임](docs/entra-id/img_6b3e17dd67e54987b410a1506bbdf2fa.png)
+설정을 마치면 **추가**를 누릅니다.
 
-> **참고:** 이 레포의 Cognito IdP attribute mapping은 기본적으로 `email` / `name` / `username←sub`만 매핑합니다. Entra **디렉터리 그룹 GUID**는 Cognito `Claude_*` 그룹으로 자동 변환되지 않습니다. 팀/관리자 그룹 SoT는 Cognito User Pool 그룹(+ Pre Token Lambda의 `Claude_AWS_Users`)입니다.
+이어서 왼쪽 메뉴에서 **매니페스트**를 엽니다.
 
+![앱 등록 — 매니페스트 메뉴](docs/entra-id/img_43264f3150494e59b87d7d7961c818ee.png)
 
+**Microsoft Graph 앱 매니페스트(신규)** 탭에서 `groupMembershipClaims` 값을 `ApplicationGroup` → **`SecurityGroup`**으로 바꾼 뒤 **저장**합니다. `ApplicationGroup`만으로는 토큰에 보안 그룹이 충분히 실리지 않을 수 있고, `SecurityGroup`으로 바꿔야 사용자가 속한 보안 그룹이 claim으로 내려옵니다.
+
+![groupMembershipClaims = SecurityGroup](docs/entra-id/img_873067172cf042e2af0fb11e3951a2e0.png)
+
+> **그룹을 역할 클레임으로 내보내기**가 켜져 있으면 Entra claim 이름은 `roles`입니다 — Cognito는 `roles` → `custom:entra_groups`로 저장합니다. Pre Token Lambda가 `cognito_entra_group_map`(Object ID / sAMAccountName → `Claude_*`)으로 변환합니다. 클라우드 전용 그룹은 sAMAccountName을 켜도 **Object ID**(GUID)가 오는 경우가 많으므로 매핑에 GUID를 넣으세요.
 
 ---
 
@@ -310,8 +315,8 @@ cognito_default_team_group          = "Claude_AWS_Users"
 
 ## Pre Token Generation Lambda
 
-Entra federation은 신원(`email` / `name` / `sub`)만 넘기고 Cognito `Claude_*` 팀 그룹은 주지 않습니다.  
-Pre Token Generation trigger는 **id/access 토큰을 발급하기 직전**에 Cognito가 호출하는 Lambda로, 파싱 가능한 팀 그룹이 없으면 기본 팀 `Claude_AWS_Users`를 토큰(및 멤버십)에 넣습니다.
+Entra federation은 신원(`email` / `name` / `sub`)과 (토큰 구성에서 켠 경우) `groups`→`custom:entra_groups`를 넘깁니다.  
+Pre Token Generation trigger는 **id/access 토큰을 발급하기 직전**에 Cognito가 호출하는 Lambda로, `ENTRA_GROUP_MAP`으로 Entra 그룹을 `Claude_*`에 매핑하고, 그래도 파싱 가능한 팀 그룹이 없으면 기본 팀 `Claude_AWS_Users`를 토큰(및 멤버십)에 넣습니다.
 
 ### 파일·배포 위치
 
@@ -497,6 +502,20 @@ cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>
 
 enable_cognito_pre_token_generation = true
 cognito_default_team_group          = "Claude_AWS_Users"
+
+cognito_entra_group_map = {
+  "<ENTRA_DEV_GROUP_OBJECT_ID>"   = "Claude_Development"
+  "<ENTRA_SALES_GROUP_OBJECT_ID>" = "Claude_Sales"
+}
+```
+
+기존 User Pool에 `custom:entra_groups` 추가(schema 블록 대신 — 풀 재생성 방지):
+
+```bash
+aws cognito-idp add-custom-attributes \
+  --user-pool-id <POOL_ID> \
+  --custom-attributes Name=entra_groups,AttributeDataType=String,Mutable=true,StringAttributeConstraints='{MaxLength=2048}' \
+  --region ap-northeast-2
 ```
 
 ```bash
@@ -511,8 +530,10 @@ terraform output -raw cognito_oauth_idpresponse_uri
 |------|-----|
 | provider_name | `EntraID` |
 | provider_type | `OIDC` |
-| attribute_mapping | `email←email`, `name←name`, `username←sub` |
+| attribute_mapping | `email←email`, `name←name`, `username←sub`, `custom:entra_groups←roles` (`emit_as_roles` 기준; 끄면 `groups`) |
 | authorize_scopes | `openid email profile` |
+| entra_group_map | Entra Object ID / sAMAccountName → `Claude_*` (Pre Token `ENTRA_GROUP_MAP`) |
+| groupMembershipClaims | Free: `SecurityGroup` 테스트 / P1: `ApplicationGroup` + Enterprise App 그룹 할당 |
 
 ---
 
@@ -521,7 +542,7 @@ terraform output -raw cognito_oauth_idpresponse_uri
 | 주제 | 동작 |
 |------|------|
 | Entra 조직명 / tenant display name | Cognito 매핑에 없어 토큰에 안 옴 |
-| Entra directory groups | 선택적 그룹 클레임을 켜도 Cognito `Claude_*`로 자동 매핑되지 않음 |
+| Entra directory groups | `custom:entra_groups`로 저장된 뒤 `cognito_entra_group_map`으로 `Claude_*` 변환 |
 | Cognito IdP 자동 그룹 | `{userPoolId}_EntraID` |
 | 팀 그룹 없을 때 | Pre Token Lambda가 `Claude_AWS_Users` 주입 |
 | email 필수 | User Pool `email` required — Entra에 mail/email claim 필요 |
