@@ -23,6 +23,9 @@
   - [gateway-cli v2의 설치](#gateway-cli-v2의-설치)
 - [정리](#정리)
   - [Agent의 등록 및 활용](#agent의-등록-및-활용)
+    - [A) 스크립트 (`add_agent.sh`) — 권장](#a-스크립트-add_agentsh--권장)
+    - [B) aws CLI + curl (수동)](#b-aws-cli--curl-수동)
+    - [C) gateway-cli (VK만 — Cognito Agent가 이미 있을 때)](#c-gateway-cli-vk만--cognito-agent가-이미-있을-때)
   - [Agent Key(VK) 업데이트](#agent-keyvk-업데이트)
   - [Bedrock 모델 허용 (Claude 5 / GPT-6 등)](#bedrock-모델-허용-claude-5--gpt-6-등--iam이-두-번째-게이트)
   - [참고 자료](#참고-자료)
@@ -32,6 +35,7 @@
   - [Cowork](#cowork)
   - [Codex](#codex)
   - [API Key 확인](#api-key-확인)
+  - [팀장 지정](#팀장-지정)
 
 ## 설치전 설정
 
@@ -519,9 +523,24 @@ https://admin.my-agentic-ai.click/api/auth/login
 
 ### Agent의 등록 및 활용
 
-Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대신 Cognito에 **수동 사용자**로 등록하고 Virtual Key(VK)를 발급합니다. 저장소 루트의 `./add_agent.sh`를 사용합니다 (`config.json` 필요).
+Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대신 Cognito에 **수동 사용자**로 등록하고 Virtual Key(VK)를 발급합니다.
 
-**사용법**
+흐름은 두 단계입니다.
+
+1. **Cognito 등록** — 사용자 생성 · 영구 비밀번호 · `Claude_*` 팀 그룹 배정 (`aws cognito-idp` Admin API, IAM 권한 필요)
+2. **VK 발급** — `USER_PASSWORD_AUTH`로 `id_token` → `POST /v1/auth/exchange`
+
+| 방법 | Cognito 등록 | VK 발급 |
+|------|:---:|:---:|
+| A) [`add_agent.sh`](add_agent.sh) | ✅ | ✅ |
+| B) aws CLI + curl | ✅ (수동) | ✅ |
+| C) [`gateway-cli`](#c-gateway-cli-vk만--cognito-agent가-이미-있을-때) | ❌ (이미 있을 때만) | ✅ |
+
+`config.json`(또는 `GATEWAY_CONFIG`)의 `user_pool_id` / `oidc_client_id` / `admin_api_url`을 씁니다. CLI app client에 `ALLOW_USER_PASSWORD_AUTH`가 켜져 있어야 합니다(이 배포 Terraform 기본값).
+
+#### A) 스크립트 (`add_agent.sh`) — 권장
+
+등록·그룹·VK를 한 번에 처리합니다.
 
 ```bash
 ./add_agent.sh <agent-name>                         # 그룹 생략 → Claude_<name> 생성·배정 + VK
@@ -569,6 +588,92 @@ Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대�
   virtual_key:   vk-…           # Agent에 넣을 Key
 ```
 
+#### B) aws CLI + curl (수동)
+
+`add_agent.sh`가 하는 일을 풀어서 실행합니다. `USER_POOL_ID` / `OIDC_CLIENT_ID` / `ADMIN_API_URL`은 `config.json` 또는 `source ./load_config.sh`로 채웁니다.
+
+```bash
+# 저장소 루트에서
+source ./load_config.sh
+
+AGENT_EMAIL="hr-bot@agents.local"
+TEAM_GROUP="Claude_AWS_Agents"
+PASSWORD='Ag_ChangeMe1!'   # Cognito 정책에 맞는 영구 비밀번호
+
+# 1) 팀 그룹 (없으면 생성)
+aws cognito-idp create-group \
+  --user-pool-id "$USER_POOL_ID" \
+  --group-name "$TEAM_GROUP" \
+  --description "LLM Gateway agent team" 2>/dev/null || true
+
+# 2) Cognito 사용자 생성 + 영구 비밀번호 + 그룹
+aws cognito-idp admin-create-user \
+  --user-pool-id "$USER_POOL_ID" \
+  --username "$AGENT_EMAIL" \
+  --user-attributes \
+    Name=email,Value="$AGENT_EMAIL" \
+    Name=email_verified,Value=true \
+    Name=name,Value=hr-bot \
+  --temporary-password "$PASSWORD" \
+  --message-action SUPPRESS
+
+aws cognito-idp admin-set-user-password \
+  --user-pool-id "$USER_POOL_ID" \
+  --username "$AGENT_EMAIL" \
+  --password "$PASSWORD" \
+  --permanent
+
+aws cognito-idp admin-add-user-to-group \
+  --user-pool-id "$USER_POOL_ID" \
+  --username "$AGENT_EMAIL" \
+  --group-name "$TEAM_GROUP"
+
+# 3) id_token (USER_PASSWORD_AUTH)
+ID_TOKEN="$(
+  aws cognito-idp initiate-auth \
+    --auth-flow USER_PASSWORD_AUTH \
+    --client-id "$OIDC_CLIENT_ID" \
+    --auth-parameters USERNAME="$AGENT_EMAIL",PASSWORD="$PASSWORD" \
+    --query 'AuthenticationResult.IdToken' --output text
+)"
+
+# 4) VK 발급
+VIRTUAL_KEY="$(
+  curl -sS -X POST "${ADMIN_API_URL%/}/v1/auth/exchange" \
+    -H "Authorization: Bearer ${ID_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d '{}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual_key"])'
+)"
+echo "virtual_key=$VIRTUAL_KEY"
+```
+
+추론 호출 예:
+
+```bash
+curl -sS https://llm.my-agentic-ai.click/v1/messages \
+  -H "Authorization: Bearer $VIRTUAL_KEY" \
+  -H "Content-Type: application/json" \
+  -H "anthropic-version: 2023-06-01" \
+  -d '{"model":"claude-sonnet-5","max_tokens":16,"messages":[{"role":"user","content":"ping"}]}'
+```
+
+#### C) gateway-cli (VK만 — Cognito Agent가 이미 있을 때)
+
+`gateway-cli`는 Cognito Agent **사용자를 만들지 않습니다**. A/B로 사용자가 있는 뒤, 브라우저 없이 비밀번호로 로그인하면 exchange까지 합니다.
+
+```bash
+# Agent 계정으로 headless 로그인 → oidc-tokens.json + VK 캐시
+printf '%s\n' 'Ag_ChangeMe1!' | gateway-cli login \
+  --no-browser \
+  --email hr-bot@agents.local \
+  --password-stdin
+
+# 발급된 VK
+python3 -c 'import json; from pathlib import Path; print(json.load(open(Path.home()/".gateway-cli"/"vk-cache.json"))["virtual_key"])'
+```
+
+> Entra federation 사용자는 Hosted UI(`gateway-cli login`)를 쓰고, `@agents.local` Agent만 `--no-browser` + 비밀번호 경로를 씁니다.
+
 **Agent(hr-bot 등)에 넣을 값**
 
 | 필드 | 값 |
@@ -585,50 +690,58 @@ export VIRTUAL_KEY='vk-…'
 
 ### Agent Key(VK) 업데이트
 
-이미 등록된 Agent의 Virtual Key만 갱신할 때는 [`update_apiKey.py`](update_apiKey.py)를 사용합니다. Cognito Agent 계정으로 `USER_PASSWORD_AUTH` → `POST /v1/auth/exchange` 하며, **1인 1키**라서 새 키 발급 시 이전 ACTIVE 키는 만료될 수 있습니다. 신규 Agent 생성·그룹 변경은 `./add_agent.sh`를 쓰세요.
+이미 등록된 Agent의 Virtual Key만 갱신합니다. Cognito Agent 계정으로 `USER_PASSWORD_AUTH` → `POST /v1/auth/exchange` 하며, **1인 1키**라서 새 키 발급 시 이전 ACTIVE 키는 만료될 수 있습니다. 신규 생성·그룹 변경은 A/B를 쓰세요.
 
 **사전 조건**
 
-- `config.json` (또는 `GATEWAY_CONFIG`)에 pool / client / admin-api URL
 - Cognito에 Agent 존재 (`hr-bot@agents.local` 등) + `Claude_*` 팀 그룹 소속
-- `aws` CLI · `python3`
+- 영구 비밀번호(또는 Admin이 재설정 가능)
 
-**사용 예 (hr-bot)**
+**1) 스크립트 — [`update_apiKey.py`](update_apiKey.py)**
 
 ```bash
-# 1) 이전에 저장해 둔 비밀번호로 재발급
-./update_apiKey.py hr-bot --password 'Ag_…!'
-
-# 2) 비밀번호를 모를 때 — 영구 비번을 새로 설정한 뒤 발급
-./update_apiKey.py hr-bot
-
-# 3) 지정한 비번으로 설정 후 발급
+./update_apiKey.py hr-bot --password 'Ag_…!'          # 저장해 둔 비번
+./update_apiKey.py hr-bot                             # 비번 모름 → 영구 비번 재설정 후 발급
 ./update_apiKey.py hr-bot --set-password 'Ag_NewPass1!'
-
-# 4) 키를 파일로 저장 (mode 0600)
-./update_apiKey.py hr-bot --out /tmp/hr-bot.vk
+./update_apiKey.py hr-bot --out /tmp/hr-bot.vk        # mode 0600
 ```
 
-이름에 `@`가 없으면 `{name}@agents.local`로 해석합니다 (`hr-bot` → `hr-bot@agents.local`).
+이름에 `@`가 없으면 `{name}@agents.local`로 해석합니다.
 
-**출력 예**
+**2) gateway-cli**
 
-```text
-[update_apiKey] agent=hr-bot@agents.local admin_api=https://admin-api.my-agentic-ai.click
-[update_apiKey] USER_PASSWORD_AUTH 로 id_token 요청...
-[update_apiKey] POST https://admin-api.my-agentic-ai.click/v1/auth/exchange
-[update_apiKey] Virtual Key 발급 완료 (1인 1키 — 이전 ACTIVE 키는 만료될 수 있음)
+```bash
+printf '%s\n' 'Ag_…!' | gateway-cli login \
+  --no-browser --email hr-bot@agents.local --password-stdin
+```
 
-  agent:         hr-bot@agents.local
-  password:      Ag_…!
-  virtual_key:   vk-…
+**3) curl**
+
+```bash
+source ./load_config.sh
+AGENT_EMAIL="hr-bot@agents.local"
+PASSWORD='Ag_…!'
+
+ID_TOKEN="$(
+  aws cognito-idp initiate-auth \
+    --auth-flow USER_PASSWORD_AUTH \
+    --client-id "$OIDC_CLIENT_ID" \
+    --auth-parameters USERNAME="$AGENT_EMAIL",PASSWORD="$PASSWORD" \
+    --query 'AuthenticationResult.IdToken' --output text
+)"
+
+curl -sS -X POST "${ADMIN_API_URL%/}/v1/auth/exchange" \
+  -H "Authorization: Bearer ${ID_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{}' | python3 -m json.tool
+# → virtual_key
 ```
 
 발급된 `virtual_key`를 Agent 설정의 Key / `VIRTUAL_KEY` / Secrets Manager 등에 **교체**하세요. 옛 키를 캐시에 남겨 두면 401이 납니다.
 
 | 목적 | 명령 |
 |------|------|
-| VK만 재발급 | `./update_apiKey.py hr-bot` |
+| VK만 재발급 | `./update_apiKey.py hr-bot` / `gateway-cli login --no-browser …` / curl exchange |
 | 그룹까지 다시 맞춤 | `./add_agent.sh hr-bot --group Claude_AWS_Agents` |
 
 ### Bedrock 모델 허용 (Claude 5 / GPT-6 등) — IAM이 두 번째 게이트
@@ -720,7 +833,7 @@ DB에 alias가 없을 때만 [`add_model.sh`](add_model.sh)로 등록합니다. 
 
 - Cognito ↔ Entra federation: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](deployment/docs/eks-fargate/10-entra-cognito-federation.md)
 - 설치 기록: [installation-log.md](installation-log.md)
-- Agent: [`add_agent.sh`](add_agent.sh), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), 모델 alias: [`add_model.sh`](add_model.sh)
+- Agent: [`add_agent.sh`](add_agent.sh), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), 모델 alias: [`add_model.sh`](add_model.sh), 팀장 지정: [`add_teamleader.py`](add_teamleader.py)
 - IRSA 모델 ARN: `deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` → `bedrock_allowed_model_arns`
 
 ## Quick Guide
@@ -864,4 +977,65 @@ python3 -c 'import json; from pathlib import Path; print(json.load(open(Path.hom
 | OIDC 토큰 | `~/.gateway-cli/oidc-tokens.json` |
 
 파일이 없거나 키가 만료되면 `gateway-cli login`을 다시 실행하세요. (mode 0600 — 타인과 공유하지 마세요.)
+
+### 팀장 지정
+
+Admin UI에는 팀장 지정 화면이 없습니다. **Admin(`ClaudeAdmin`)** 으로 `gateway-cli login`한 뒤, 스크립트 또는 Admin API로 지정합니다.  
+대상은 이미 해당 팀의 **활성 멤버**여야 합니다. 상세 권한: [guides/admin-guide.md §1.3](./guides/admin-guide.md).
+
+#### A) 스크립트 (`add_teamleader.py`)
+
+토큰을 넘기지 않습니다. `~/.gateway-cli/oidc-tokens.json`을 쓰고, 만료 시 `refresh_token`으로 갱신합니다.
+
+```bash
+# Admin으로 로그인 (한 번)
+gateway-cli login
+
+# 팀장 지정
+./add_teamleader.py user@company.com
+
+# 조회만 (PUT 안 함)
+./add_teamleader.py user@company.com --dry-run
+```
+
+#### B) curl (Admin API)
+
+```bash
+ADMIN_API_URL="https://admin-api.my-agentic-ai.click"
+EMAIL="user@company.com"
+
+# gateway-cli 로그인 캐시의 id_token
+ID_TOKEN="$(python3 -c 'import json; from pathlib import Path; print(json.load(open(Path.home()/".gateway-cli"/"oidc-tokens.json"))["id_token"])')"
+
+# 1) 이메일로 user_id / team_id 조회
+eval "$(
+  EMAIL="$EMAIL" ID_TOKEN="$ID_TOKEN" ADMIN_API_URL="$ADMIN_API_URL" python3 - <<'PY'
+import json, os, urllib.parse, urllib.request
+email = os.environ["EMAIL"]
+url = f'{os.environ["ADMIN_API_URL"].rstrip("/")}/admin/users?{urllib.parse.urlencode({"email": email, "limit": 1})}'
+req = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['ID_TOKEN']}"})
+items = json.load(urllib.request.urlopen(req))["items"]
+if not items:
+    raise SystemExit(f"user not found: {email}")
+u = items[0]
+print(f'USER_ID={u["id"]}')
+print(f'TEAM_ID={u["team_id"]}')
+print(f'TEAM_NAME={u.get("team_name") or ""}')
+PY
+)"
+echo "USER_ID=$USER_ID TEAM_ID=$TEAM_ID TEAM_NAME=$TEAM_NAME"
+
+# 2) 팀 리더 지정
+curl -sS -X PUT "$ADMIN_API_URL/admin/teams/$TEAM_ID/leader" \
+  -H "Authorization: Bearer $ID_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"user_id\": \"$USER_ID\"}" | python3 -m json.tool
+```
+
+| 제약 | 내용 |
+|------|------|
+| 권한 | 호출자는 Admin (`ClaudeAdmin` / `ADMIN`) |
+| 대상 | 그 팀 소속 + `is_active=true` |
+| Admin을 리더로 | 지정 가능 — `ADMIN` 역할은 유지 |
+| 교체 | 새 리더를 지정하면 이전 리더는 `DEVELOPER`로 복귀 |
 
