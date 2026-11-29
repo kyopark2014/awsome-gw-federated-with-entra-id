@@ -314,6 +314,7 @@ resource "aws_iam_role_policy" "pre_token_gen" {
         Effect = "Allow"
         Action = [
           "cognito-idp:AdminAddUserToGroup",
+          "cognito-idp:AdminRemoveUserFromGroup",
           "cognito-idp:CreateGroup",
         ]
         Resource = "arn:aws:cognito-idp:${var.aws_region}:*:userpool/*"

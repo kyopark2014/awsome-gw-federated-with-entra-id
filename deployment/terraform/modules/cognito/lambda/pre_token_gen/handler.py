@@ -7,8 +7,9 @@ sAMAccountName). Cognito stores the mapped claim on `custom:entra_groups`.
 This trigger:
 
 1. Maps Entra group values → Cognito `Claude_*` groups (ENTRA_GROUP_MAP env)
-2. Merges with existing Cognito membership in groupsToOverride
-3. Best-effort CreateGroup + AdminAddUserToGroup for newly mapped groups
+2. If mapped teams exist, replaces existing Cognito team groups with them
+   (keeps non-team groups like ClaudeAdmin / *_EntraID)
+3. Best-effort CreateGroup + AdminAddUserToGroup / AdminRemoveUserFromGroup
 4. If still no parseable team group, injects DEFAULT_TEAM_GROUP
 
 ClaudeAdmin alone does not count as a team group.
@@ -188,6 +189,44 @@ def _ensure_cognito_membership(user_pool_id: str, username: str, group: str) -> 
         )
 
 
+def _remove_cognito_membership(user_pool_id: str, username: str, group: str) -> None:
+    try:
+        _idp.admin_remove_user_from_group(
+            UserPoolId=user_pool_id,
+            Username=username,
+            GroupName=group,
+        )
+        logger.info("pre_token.removed_from_group group=%s username=%s", group, username)
+    except ClientError as e:
+        # Token override still drops the group for this request.
+        logger.warning(
+            "pre_token.admin_remove_user_from_group_failed group=%s username=%s error=%s",
+            group,
+            username,
+            e,
+        )
+
+
+def _reconcile_groups(
+    cognito_in: list[str], mapped: list[str]
+) -> tuple[list[str], list[str], list[str]]:
+    """Build final groups when Entra mapping is present.
+
+    Returns (out, to_add, to_remove). Non-team groups are preserved; existing
+    team groups not in ``mapped`` are replaced (removed from membership + token).
+    """
+    if not mapped:
+        return list(cognito_in), [], []
+
+    mapped_set = set(mapped)
+    non_team = [g for g in cognito_in if not _is_team_group(g)]
+    old_team = [g for g in cognito_in if _is_team_group(g)]
+    to_remove = [g for g in old_team if g not in mapped_set]
+    to_add = [g for g in mapped if g not in cognito_in]
+    out = _merge_unique(non_team, mapped)
+    return out, to_add, to_remove
+
+
 def _ensure_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
     """Return parent[key] as a dict. Cognito often sends null for empty response nodes;
     dict.setdefault does not replace None, which caused AttributeError on .setdefault.
@@ -243,26 +282,37 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         groups,
     )
 
-    out = _merge_unique(groups, mapped)
-
     user_pool_id = event.get("userPoolId") or ""
     username = event.get("userName") or ""
-    newly_mapped = [g for g in mapped if g not in groups]
-    if user_pool_id and username:
-        for g in newly_mapped:
-            _ensure_cognito_membership(user_pool_id, username, g)
 
-    has_team = any(_is_team_group(g) for g in out)
-    if not has_team:
-        if DEFAULT_TEAM_GROUP not in out:
-            out.append(DEFAULT_TEAM_GROUP)
-        if user_pool_id and username and DEFAULT_TEAM_GROUP:
-            _ensure_cognito_membership(user_pool_id, username, DEFAULT_TEAM_GROUP)
-        logger.info("pre_token.injected_default_team from=%s to=%s", groups, out)
-    elif mapped:
-        logger.info("pre_token.entra_team_mapped groups=%s", out)
+    if mapped:
+        out, to_add, to_remove = _reconcile_groups(groups, mapped)
+        if user_pool_id and username:
+            for g in to_add:
+                _ensure_cognito_membership(user_pool_id, username, g)
+            for g in to_remove:
+                _remove_cognito_membership(user_pool_id, username, g)
+        if to_remove or to_add:
+            logger.info(
+                "pre_token.entra_team_replaced from=%s to=%s added=%s removed=%s",
+                groups,
+                out,
+                to_add,
+                to_remove,
+            )
+        else:
+            logger.info("pre_token.entra_team_mapped groups=%s", out)
     else:
-        logger.info("pre_token.team_group_present groups=%s", out)
+        out = list(groups)
+        has_team = any(_is_team_group(g) for g in out)
+        if not has_team:
+            if DEFAULT_TEAM_GROUP not in out:
+                out.append(DEFAULT_TEAM_GROUP)
+            if user_pool_id and username and DEFAULT_TEAM_GROUP:
+                _ensure_cognito_membership(user_pool_id, username, DEFAULT_TEAM_GROUP)
+            logger.info("pre_token.injected_default_team from=%s to=%s", groups, out)
+        else:
+            logger.info("pre_token.team_group_present groups=%s", out)
 
     if out != groups:
         result = _set_groups_override(event, out)
