@@ -31,11 +31,11 @@ sequenceDiagram
 
 ## 전제 (Entra와 그룹)
 
-Entra OIDC는 토큰 구성에서 그룹 클레임을 켜야 `groups`/`roles`가 온다. Cognito는 이를 `custom:entra_groups`에 저장하고, Pre Token Lambda가 env `ENTRA_GROUP_MAP`(`entra_group_map.json`)으로 `Claude_*`로 변환한다.
+Entra OIDC는 토큰 구성에서 그룹 클레임을 켜야 `groups`/`roles`가 온다. Cognito는 이를 `custom:entra_groups`에 저장하고, Pre Token Lambda가 DynamoDB 맵으로 `Claude_*`로 변환한다. 상세 flow: [entra-id-federation.md](../../../entra-id-federation.md#pre-token-generation-lambda).
 
-1. Entra `groups` → `custom:entra_groups` → 매핑된 `Claude_*`를 `groupsToOverride`에 병합
-2. Cognito에 이미 배정된 Groups (`Claude_*`, `ClaudeAdmin`)는 유지
-3. 매핑 후에도 `Claude_*` 팀 그룹이 **하나도 없으면** `Claude_AWS_Users` 주입
+1. Entra `groups`/`roles` → `custom:entra_groups` → DynamoDB 맵 → `Claude_*` (신규 ID는 `Claude_unknown_teamN` 자동 할당)
+2. 매핑된 팀으로 Cognito 팀 그룹을 **교체**(non-team인 `ClaudeAdmin` / `*_EntraID`는 유지)
+3. Entra claim이 없고 `Claude_*` 팀 그룹도 **없으면** `Claude_AWS_Users` 주입
 
 `Claude_AWS_Users` 파싱 결과: 부서 `AWS` + 팀 `Users`.
 

@@ -6,11 +6,14 @@ Entra ID (OIDC) federation can supply group membership via `groups` or, when
 sAMAccountName). Cognito stores the mapped claim on `custom:entra_groups`.
 This trigger:
 
-1. Maps Entra group values → Cognito `Claude_*` groups (ENTRA_GROUP_MAP env)
-2. If mapped teams exist, replaces existing Cognito team groups with them
+1. Maps Entra group values → Cognito `Claude_*` groups (DynamoDB table
+   ``ENTRA_GROUP_MAP_TABLE``; keys matched case-insensitively)
+2. Unknown Entra IDs are auto-provisioned as ``Claude_unknown_teamN``
+   (persisted so the same Entra ID always maps to the same team)
+3. If mapped teams exist, replaces existing Cognito team groups with them
    (keeps non-team groups like ClaudeAdmin / *_EntraID)
-3. Best-effort CreateGroup + AdminAddUserToGroup / AdminRemoveUserFromGroup
-4. If still no parseable team group, injects DEFAULT_TEAM_GROUP
+4. Best-effort CreateGroup + AdminAddUserToGroup / AdminRemoveUserFromGroup
+5. If no Entra groups (and still no parseable team group), injects DEFAULT_TEAM_GROUP
 
 ClaudeAdmin alone does not count as a team group.
 """
@@ -20,9 +23,11 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any
 
 import boto3
+from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
@@ -44,31 +49,182 @@ GROUP_PREFIX = os.environ.get("OIDC_GROUP_PREFIX", "Claude_")
 DEFAULT_TEAM_GROUP = os.environ.get("OIDC_DEFAULT_TEAM_GROUP", "Claude_AWS_Users")
 ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "ClaudeAdmin")
 ENTRA_GROUPS_ATTR = os.environ.get("ENTRA_GROUPS_ATTR", "custom:entra_groups")
+ENTRA_GROUP_MAP_TABLE = os.environ.get("ENTRA_GROUP_MAP_TABLE", "") or ""
+# Auto-provisioned teams: Claude_unknown_team1, Claude_unknown_team2, ...
+UNKNOWN_TEAM_PREFIX = os.environ.get("OIDC_UNKNOWN_TEAM_PREFIX", "Claude_unknown_team")
+# Reserved DynamoDB key for atomic counter (skipped when building the map).
+_META_COUNTER_KEY = "__meta__/unknown_team_counter"
+# Warm Lambda 재사용 시 Scan 비용을 줄이기 위한 짧은 TTL 캐시 (초).
+_MAP_CACHE_TTL_SEC = float(os.environ.get("ENTRA_GROUP_MAP_CACHE_TTL", "60") or "60")
 
 _idp = boto3.client("cognito-idp")
+_ddb = boto3.resource("dynamodb")
+
+_map_cache: dict[str, str] | None = None
+_map_cache_ts: float = 0.0
+
+
+def _is_meta_key(key: str) -> bool:
+    return key.startswith("__meta__/")
+
+
+def _table():
+    name = ENTRA_GROUP_MAP_TABLE.strip()
+    if not name:
+        return None
+    return _ddb.Table(name)
 
 
 def _load_entra_group_map() -> dict[str, str]:
-    """Parse ENTRA_GROUP_MAP JSON. Keys are matched case-insensitively."""
-    raw = os.environ.get("ENTRA_GROUP_MAP", "") or ""
-    raw = raw.strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as e:
-        logger.warning("pre_token.entra_group_map_invalid error=%s", e)
-        return {}
-    if not isinstance(data, dict):
-        logger.warning("pre_token.entra_group_map_not_object type=%s", type(data).__name__)
-        return {}
+    """Load Entra→Claude_* map from DynamoDB. Keys are matched case-insensitively.
+
+    Scans the whole table (expected to stay small) and caches in-memory for
+    ``ENTRA_GROUP_MAP_CACHE_TTL`` seconds across warm invocations.
+    """
+    global _map_cache, _map_cache_ts
+
+    now = time.time()
+    if _map_cache is not None and (now - _map_cache_ts) < _MAP_CACHE_TTL_SEC:
+        return _map_cache
+
+    table = _table()
+    if table is None:
+        logger.warning("pre_token.entra_group_map_table_missing")
+        return _map_cache or {}
+
     out: dict[str, str] = {}
-    for k, v in data.items():
-        key = str(k).strip()
-        val = str(v).strip()
-        if key and val:
-            out[key.lower()] = val
+    try:
+        exclusive_start_key: dict[str, Any] | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "ProjectionExpression": "entra_group_id, cognito_group",
+            }
+            if exclusive_start_key:
+                kwargs["ExclusiveStartKey"] = exclusive_start_key
+            response = table.scan(**kwargs)
+            for item in response.get("Items") or []:
+                key = str(item.get("entra_group_id", "")).strip()
+                val = str(item.get("cognito_group", "")).strip()
+                if key and val and not _is_meta_key(key):
+                    out[key.lower()] = val
+            exclusive_start_key = response.get("LastEvaluatedKey")
+            if not exclusive_start_key:
+                break
+    except ClientError as e:
+        logger.warning("pre_token.entra_group_map_scan_failed error=%s", e)
+        return _map_cache or {}
+    except Exception as e:  # noqa: BLE001 — never fail token issuance on map load
+        logger.warning("pre_token.entra_group_map_load_failed error=%s", e)
+        return _map_cache or {}
+
+    _map_cache = out
+    _map_cache_ts = now
+    logger.info("pre_token.entra_group_map_loaded entries=%s", len(out))
     return out
+
+
+def _cache_put(entra_id: str, cognito_group: str) -> None:
+    """Update in-memory map cache after an auto-provision write."""
+    global _map_cache, _map_cache_ts
+    if _map_cache is None:
+        _map_cache = {}
+    _map_cache[entra_id.lower()] = cognito_group
+    _map_cache_ts = time.time()
+
+
+def _next_unknown_team_name(table: Any) -> str:
+    """Atomically allocate the next Claude_unknown_teamN via a counter item."""
+    resp = table.update_item(
+        Key={"entra_group_id": _META_COUNTER_KEY},
+        UpdateExpression="ADD #seq :one SET cognito_group = if_not_exists(cognito_group, :label)",
+        ExpressionAttributeNames={"#seq": "seq"},
+        ExpressionAttributeValues={":one": 1, ":label": "counter"},
+        ReturnValues="UPDATED_NEW",
+    )
+    n = int(resp["Attributes"]["seq"])
+    return f"{UNKNOWN_TEAM_PREFIX}{n}"
+
+
+def _get_mapped_group(table: Any, entra_id: str) -> str | None:
+    try:
+        item = table.get_item(Key={"entra_group_id": entra_id}).get("Item") or {}
+    except ClientError as e:
+        logger.warning("pre_token.entra_group_map_get_failed entra=%s error=%s", entra_id, e)
+        return None
+    val = str(item.get("cognito_group", "")).strip()
+    return val or None
+
+
+def _auto_map_unknown(table: Any, entra_id: str) -> str | None:
+    """Persist entra_id → Claude_unknown_teamN. Same ID always gets the same team.
+
+    Uses conditional PutItem so concurrent requests for the same Entra ID converge
+    on one mapping. Sequence gaps from lost races are acceptable.
+    """
+    for attempt in range(3):
+        existing = _get_mapped_group(table, entra_id)
+        if existing:
+            _cache_put(entra_id, existing)
+            return existing
+
+        team = _next_unknown_team_name(table)
+        try:
+            table.put_item(
+                Item={"entra_group_id": entra_id, "cognito_group": team},
+                ConditionExpression=Attr("entra_group_id").not_exists(),
+            )
+            _cache_put(entra_id, team)
+            logger.info(
+                "pre_token.auto_mapped entra=%s cognito=%s attempt=%s",
+                entra_id,
+                team,
+                attempt + 1,
+            )
+            return team
+        except ClientError as e:
+            code = (e.response.get("Error") or {}).get("Code", "")
+            if code == "ConditionalCheckFailedException":
+                # Another invoker won the race for this entra_id — re-read.
+                continue
+            logger.warning(
+                "pre_token.auto_map_put_failed entra=%s team=%s error=%s",
+                entra_id,
+                team,
+                e,
+            )
+            return None
+    # Final re-read after retries
+    existing = _get_mapped_group(table, entra_id)
+    if existing:
+        _cache_put(entra_id, existing)
+    return existing
+
+
+def _resolve_entra_to_cognito(entra_groups: list[str], group_map: dict[str, str]) -> list[str]:
+    """Map Entra IDs to Cognito teams; auto-provision unknown IDs in DynamoDB."""
+    if not entra_groups:
+        return []
+
+    table = _table()
+    mapped: list[str] = []
+    seen: set[str] = set()
+
+    for raw in entra_groups:
+        key = str(raw).strip().lower()
+        if not key or _is_meta_key(key):
+            continue
+
+        cognito_group = group_map.get(key)
+        if not cognito_group and table is not None:
+            cognito_group = _auto_map_unknown(table, key)
+            if cognito_group:
+                group_map[key] = cognito_group
+
+        if cognito_group and cognito_group not in seen:
+            seen.add(cognito_group)
+            mapped.append(cognito_group)
+
+    return mapped
 
 
 def _is_team_group(name: str) -> bool:
@@ -135,19 +291,6 @@ def _parse_entra_groups(raw: Any) -> list[str]:
 def _entra_groups_from_event(event: dict[str, Any]) -> list[str]:
     attrs = (event.get("request") or {}).get("userAttributes") or {}
     return _parse_entra_groups(attrs.get(ENTRA_GROUPS_ATTR))
-
-
-def _map_entra_to_cognito(entra_groups: list[str], group_map: dict[str, str]) -> list[str]:
-    if not group_map or not entra_groups:
-        return []
-    mapped: list[str] = []
-    seen: set[str] = set()
-    for g in entra_groups:
-        cognito_group = group_map.get(g.lower())
-        if cognito_group and cognito_group not in seen:
-            seen.add(cognito_group)
-            mapped.append(cognito_group)
-    return mapped
 
 
 def _ensure_cognito_group(user_pool_id: str, group: str) -> None:
@@ -273,7 +416,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     groups = _current_groups(event)
     entra_raw = _entra_groups_from_event(event)
     group_map = _load_entra_group_map()
-    mapped = _map_entra_to_cognito(entra_raw, group_map)
+    mapped = _resolve_entra_to_cognito(entra_raw, group_map)
 
     logger.info(
         "pre_token.entra_groups raw=%s mapped=%s cognito_in=%s",
@@ -303,6 +446,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         else:
             logger.info("pre_token.entra_team_mapped groups=%s", out)
     else:
+        # Entra 그룹 claim 이 없거나 자동 매핑 실패 시에만 default 팀 사용.
         out = list(groups)
         has_team = any(_is_team_group(g) for g in out)
         if not has_team:

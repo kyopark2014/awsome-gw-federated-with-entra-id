@@ -239,8 +239,32 @@ IRSA에 `us.openai.gpt-5.6-*` / `us.openai.gpt-6*` inference-profile 및 underly
 1. gateway-cli / Admin UI가 Cognito Hosted UI로 authorize
 2. Hosted UI에서 **EntraID** IdP 선택 → Azure AD 로그인
 3. Cognito가 federated 사용자를 생성(또는 연결)하고 Pre Token Generation Lambda 호출
-4. 토큰에 `Claude_*` 팀 그룹이 없으면 `Claude_AWS_Users` 주입 (부서 `AWS` / 팀 `Users`)
-5. `POST /v1/auth/exchange` → `cognito:groups`로 팀 매핑 후 Virtual Key 발급
+4. Lambda가 Entra 그룹 Object ID(`custom:entra_groups`)를 **DynamoDB** 맵으로 `Claude_*` Cognito 그룹에 변환
+5. 맵에 없는 새 Entra ID는 `Claude_unknown_team1`, `team2`, … 로 자동 할당·저장 (같은 ID는 항상 같은 팀)
+6. Entra 그룹 claim이 아예 없고 팀 그룹도 없으면 `Claude_AWS_Users` 주입
+7. `POST /v1/auth/exchange` → `cognito:groups`로 팀 매핑 후 Virtual Key 발급
+
+#### Entra 그룹 → Cognito 팀 맵 (DynamoDB)
+
+맵 SoT는 JSON/Lambda env가 아니라 **DynamoDB** 테이블 `{project}-{env}-entra-group-map` 입니다.
+
+| 항목 | 내용 |
+|------|------|
+| 테이블 | PK `entra_group_id` (소문자 GUID/이름), attr `cognito_group` (`Claude_*`) |
+| 조회 | Pre Token Lambda가 Scan(+60초 캐시) 후 Entra ID별 매핑 |
+| 신규 ID | 카운터 `__meta__/unknown_team_counter`로 `Claude_unknown_teamN` 원자 할당 → PutItem |
+| 수동 변경 | `aws dynamodb put-item`으로 `cognito_group` 덮어쓰기 (terraform apply 불필요) |
+| 이름 변경 후 | 다음 로그인 시 옛 팀 멤버십 제거 + 새 팀 추가 (`_reconcile_groups`) |
+| output | `terraform output -raw cognito_entra_group_map_table_name` |
+
+```bash
+TABLE=$(terraform output -raw cognito_entra_group_map_table_name)
+# 예: unknown → 의미 있는 팀명으로 변경
+aws dynamodb put-item --table-name "$TABLE" --item \
+  '{"entra_group_id":{"S":"<entra-object-id>"},"cognito_group":{"S":"Claude_AI_dev1"}}'
+```
+
+상세 flow·이벤트 예시: [entra-id-federation.md § Pre Token Generation Lambda](./entra-id-federation.md#pre-token-generation-lambda).
 
 #### Terraform (Cognito 모듈)
 
@@ -249,7 +273,8 @@ IRSA에 `us.openai.gpt-5.6-*` / `us.openai.gpt-6*` inference-profile 및 underly
 | IdP | `aws_cognito_identity_provider` type `OIDC`, name `EntraID` |
 | App client | `supported_identity_providers = ["COGNITO", "EntraID"]` (native break-glass 유지) |
 | 기본 그룹 | `Claude_AWS_Users` (모듈이 `default_team_group`으로 groups에 합침) |
-| Lambda | Pre Token Generation V2_0 — 팀 그룹 없으면 default 주입 + `AdminAddUserToGroup` |
+| 맵 테이블 | DynamoDB `{project}-{env}-entra-group-map` (Pre Token Lambda SoT) |
+| Lambda | Pre Token Generation V2_0 — DynamoDB 맵 + unknown 자동 할당 + default 주입 + Cognito 멤버십 reconcile |
 | Redirect URI | `terraform output -raw cognito_oauth_idpresponse_uri` → Azure App Registration에 등록 |
 
 ```hcl
@@ -262,7 +287,7 @@ cognito_entra_client_secret     = "<AZURE_APP_CLIENT_SECRET>"
 cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
 ```
 
-Azure App Registration: Web Redirect URI에 Cognito `.../oauth2/idpresponse`를 넣고, scopes는 `openid email profile`을 사용합니다.
+Azure App Registration: Web Redirect URI에 Cognito `.../oauth2/idpresponse`를 넣고, scopes는 `openid email profile`을 사용합니다. 그룹 클레임(+ **그룹을 역할 클레임으로 내보내기**)을 켜야 `custom:entra_groups`에 Object ID가 실립니다.
 
 #### admin-api / Helm (Lambda 누락 대비)
 
@@ -272,13 +297,13 @@ Azure App Registration: Web Redirect URI에 Cognito `.../oauth2/idpresponse`를 
 
 #### 문서·로그
 
-- **Entra 앱 등록(스크린샷 포함):** [entra-id-federation.md](./entra-id-federation.md) — vault [Azure Entra-ID](https://vault.my-agentic-ai.click/?note=Project%2FAWSome+AI+Gateway%2FEntra+ID%2FAzure+Entra-ID.md) 기준
+- **Entra 앱 등록 + Pre Token/DynamoDB 맵 상세:** [entra-id-federation.md](./entra-id-federation.md) — vault [Azure Entra-ID](https://vault.my-agentic-ai.click/?note=Project%2FAWSome+AI+Gateway%2FEntra+ID%2FAzure+Entra-ID.md) 기준
 - 상세 설계: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](./deployment/docs/eks-fargate/10-entra-cognito-federation.md)
 - Admin UI SSO(HTTPS): [07-cognito-onboarding.md](./deployment/docs/eks-fargate/07-cognito-onboarding.md) §7
 - 적용 절차·트러블슈팅: 아래 [Entra-ID Federation](#entra-id-federation) (§1–§6)
 - 적용 기록: [installation-log.md](./installation-log.md) § 8
 
-Entra client secret이 아직 없으면 `enable_cognito_entra_federation=false`로 두고 Pre Token Lambda·`Claude_AWS_Users` 그룹만 먼저 apply할 수 있습니다. Admin UI 브라우저 SSO는 Entra IdP와 별도로 HTTPS 도메인 + admin-ui Cognito client가 필요합니다.
+Entra client secret이 아직 없으면 `enable_cognito_entra_federation=false`로 두고 Pre Token Lambda·DynamoDB 맵 테이블·`Claude_AWS_Users` 그룹만 먼저 apply할 수 있습니다. Admin UI 브라우저 SSO는 Entra IdP와 별도로 HTTPS 도메인 + admin-ui Cognito client가 필요합니다.
 
 ## 설치
 
@@ -326,7 +351,7 @@ terraform plan
 terraform apply
 ```
 
-적용 결과: Cognito IdP `EntraID`, CLI client `supported_identity_providers = ["COGNITO","EntraID"]`, Pre Token Lambda `llm-gateway-prod-cognito-pre-token`, 그룹 `Claude_AWS_Users`.
+적용 결과: Cognito IdP `EntraID`, CLI client `supported_identity_providers = ["COGNITO","EntraID"]`, Pre Token Lambda `llm-gateway-prod-cognito-pre-token`, DynamoDB 맵 `llm-gateway-prod-entra-group-map`, 그룹 `Claude_AWS_Users`.
 
 ### 2) Admin UI HTTPS + SSO (도메인)
 

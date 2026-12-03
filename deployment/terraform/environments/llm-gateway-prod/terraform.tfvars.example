@@ -145,9 +145,10 @@ cognito_default_team_group          = "Claude_AWS_Users"
 # cognito_entra_client_secret     = "<AZURE_APP_CLIENT_SECRET>"
 # cognito_entra_oidc_issuer       = "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
 #
-# Entra→Claude_* 맵: modules/cognito/lambda/pre_token_gen/entra_group_map.json → S3 시드.
-# 팀 추가 시 terraform apply 없이:
-#   aws s3 cp …/entra_group_map.json s3://$(terraform output -raw cognito_entra_group_map_s3_bucket)/entra_group_map.json
+# Entra→Claude_* 맵: DynamoDB (cognito_entra_group_map_table_name). terraform apply 없이:
+#   TABLE=$(terraform output -raw cognito_entra_group_map_table_name)
+#   aws dynamodb put-item --table-name "$TABLE" --item \
+#     '{"entra_group_id":{"S":"<entra-object-id>"},"cognito_group":{"S":"Claude_Development"}}'
 
 # ------------------------------------------------------------------------------
 # 요청/응답 본문 로깅 sink (Firehose → S3)

@@ -117,9 +117,9 @@ output "cognito_pre_token_generation_lambda_arn" {
   value       = module.cognito.pre_token_generation_lambda_arn
   description = "Pre Token Generation Lambda ARN (비활성이면 null)"
 }
-output "cognito_entra_group_map_path" {
-  value       = module.cognito.entra_group_map_path
-  description = "Entra→Claude_* 맵 JSON 경로 (수정 후 terraform apply 로 Lambda env 갱신)"
+output "cognito_entra_group_map_table_name" {
+  value       = module.cognito.entra_group_map_table_name
+  description = "Entra→Claude_* 맵 DynamoDB 테이블명 (Pre Token Lambda 런타임 SoT; PutItem 으로 apply 없이 갱신 가능)"
 }
 
 # ─── admin-chat-agent (enable_chat_agent=true 일 때만) ───

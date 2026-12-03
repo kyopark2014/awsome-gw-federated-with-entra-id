@@ -7,7 +7,7 @@
 # - Public App Client (PKCE 강제, refresh token rotation)
 # - Hosted UI 도메인 (`{prefix}.auth.{region}.amazoncognito.com`)
 # - 선택: Microsoft Entra ID federation (OIDC IdP)
-# - 선택: Pre Token Generation — Claude_* 팀 그룹 없으면 default_team_group 주입
+# - 선택: Pre Token Generation — DynamoDB Entra→Claude_* 맵 + 팀 없으면 default_team_group 주입
 # - 사용자 그룹:
 #   - Claude_<team>             → Default Department 하위 <team> 팀 자동 매핑
 #   - Claude_<department>_<team> → <department> 부서 자동 생성 + 그 아래 <team> 팀
@@ -30,14 +30,12 @@ locals {
     && var.entra_client_id != ""
     && var.entra_oidc_issuer != ""
   )
-  # Cognito User Group 시드. Entra 맵의 Claude_* 는 Lambda ENTRA_GROUP_MAP + CreateGroup 으로 보강.
+  # Cognito User Group 시드. Entra 맵의 Claude_* 는 DynamoDB + CreateGroup 으로 보강.
   effective_groups = distinct(concat(
     var.groups,
     [var.default_team_group],
   ))
-  identity_providers       = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
-  entra_group_map_path     = "${path.module}/lambda/pre_token_gen/entra_group_map.json"
-  entra_group_map_json     = file(local.entra_group_map_path)
+  identity_providers = local.entra_enabled ? ["COGNITO", "EntraID"] : ["COGNITO"]
 }
 
 # ------------------------------------------------------------------------------
@@ -275,7 +273,34 @@ resource "aws_cognito_user_group" "groups" {
 }
 
 # ------------------------------------------------------------------------------
-# Pre Token Generation Lambda — Entra map (env ENTRA_GROUP_MAP) + default team
+# Entra → Claude_* 그룹 맵 (DynamoDB) — Pre Token Lambda 런타임 SoT
+# ------------------------------------------------------------------------------
+# 팀 추가/변경은 DynamoDB PutItem 으로 한다 (terraform apply 불필요).
+#   aws dynamodb put-item --table-name <table> --item \
+#     '{"entra_group_id":{"S":"<id>"},"cognito_group":{"S":"Claude_..."}}'
+resource "aws_dynamodb_table" "entra_group_map" {
+  count = var.enable_pre_token_generation ? 1 : 0
+
+  name         = "${var.project}-${var.environment}-entra-group-map"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "entra_group_id"
+
+  attribute {
+    name = "entra_group_id"
+    type = "S"
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-entra-group-map"
+  })
+}
+
+# ------------------------------------------------------------------------------
+# Pre Token Generation Lambda — Entra map (DynamoDB) + default team
 # ------------------------------------------------------------------------------
 data "archive_file" "pre_token_gen" {
   count       = var.enable_pre_token_generation ? 1 : 0
@@ -322,6 +347,17 @@ resource "aws_iam_role_policy" "pre_token_gen" {
       {
         Effect = "Allow"
         Action = [
+          "dynamodb:GetItem",
+          "dynamodb:BatchGetItem",
+          "dynamodb:Scan",
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = aws_dynamodb_table.entra_group_map[0].arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
           "logs:CreateLogGroup",
           "logs:CreateLogStream",
           "logs:PutLogEvents",
@@ -350,8 +386,9 @@ resource "aws_lambda_function" "pre_token_gen" {
       OIDC_DEFAULT_TEAM_GROUP = var.default_team_group
       ADMIN_GROUP             = var.admin_group
       ENTRA_GROUPS_ATTR       = "custom:entra_groups"
-      # 맵은 S3 가 아니라 Lambda env 에 둔다 (보안·단순화). 갱신 시 JSON 수정 후 apply.
-      ENTRA_GROUP_MAP         = local.entra_group_map_json
+      # Entra→Claude_* 맵 SoT. 미등록 ID 는 Claude_unknown_teamN 자동 할당.
+      ENTRA_GROUP_MAP_TABLE     = aws_dynamodb_table.entra_group_map[0].name
+      OIDC_UNKNOWN_TEAM_PREFIX  = "Claude_unknown_team"
     }
   }
 

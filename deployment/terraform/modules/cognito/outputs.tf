@@ -55,9 +55,14 @@ output "pre_token_generation_lambda_arn" {
   description = "Pre Token Generation Lambda ARN (비활성이면 null)"
 }
 
-output "entra_group_map_path" {
-  value       = local.entra_group_map_path
-  description = "Entra→Claude_* 맵 JSON 경로 (Lambda env ENTRA_GROUP_MAP 으로 주입)"
+output "entra_group_map_table_name" {
+  value       = try(aws_dynamodb_table.entra_group_map[0].name, null)
+  description = "Entra→Claude_* 맵 DynamoDB 테이블명 (Pre Token Lambda 런타임 SoT; PutItem 으로 갱신)"
+}
+
+output "entra_group_map_table_arn" {
+  value       = try(aws_dynamodb_table.entra_group_map[0].arn, null)
+  description = "Entra→Claude_* 맵 DynamoDB 테이블 ARN"
 }
 
 output "default_team_group" {
