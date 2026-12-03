@@ -3,14 +3,14 @@
 
 Entra-ID 없는 Agent(`{name}@agents.local`)의 Cognito 비밀번호로 id_token을 받은 뒤
 POST /v1/auth/exchange 로 Virtual Key를 발급합니다.
-신규 Agent 등록은 add_agent.sh 를 사용하세요.
+신규 Agent 등록은 add_agent.py 를 사용하세요.
 
 사용:
-  ./update_apiKey.py <agent-name>
-  ./update_apiKey.py hr-bot
-  ./update_apiKey.py hr-bot@agents.local --password 'Ag_…!'
-  ./update_apiKey.py hr-bot --set-password 'Ag_NewPass1!'
-  ./update_apiKey.py hr-bot --out /tmp/vk.txt
+  python3 update_apiKey.py <agent-name>
+  python3 update_apiKey.py hr-bot
+  python3 update_apiKey.py hr-bot@agents.local --password 'Ag_…!'
+  python3 update_apiKey.py hr-bot --set-password 'Ag_NewPass1!'
+  python3 update_apiKey.py hr-bot --out /tmp/vk.txt
 
 인증:
   1) --password / COGNITO_PASSWORD → 기존 비밀번호로 USER_PASSWORD_AUTH
@@ -256,7 +256,7 @@ def main() -> None:
     if not aws_ok(["admin-get-user", "--user-pool-id", pool, "--username", agent_email], region):
         die(
             f"Cognito에 agent가 없습니다: {agent_email}\n"
-            f"  먼저: ./add_agent.sh {agent_local}"
+            f"  먼저: python3 add_agent.py {agent_local}"
         )
 
     try:
@@ -271,7 +271,7 @@ def main() -> None:
     if not any(g.startswith(prefix) for g in groups):
         die(
             f"{prefix}* 팀 그룹이 없습니다. VK 발급이 403 no_matching_team_group 됩니다.\n"
-            f"  예: ./add_agent.sh {agent_email} --group Claude_AWS_Agents"
+            f"  예: python3 add_agent.py {agent_email} --group Claude_AWS_Agents"
         )
 
     password = args.password
@@ -318,7 +318,7 @@ def main() -> None:
     print(f"  export VIRTUAL_KEY='{vk}'")
     print()
     print("  # 재발급")
-    print(f"  ./update_apiKey.py {agent_email} --password '{password}'")
+    print(f"  python3 update_apiKey.py {agent_email} --password '{password}'")
     print()
 
     if args.out:

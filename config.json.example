@@ -8,5 +8,6 @@
   "default_team_group": "Claude_AWS_Users",
   "admin_group": "ClaudeAdmin",
   "oidc_group_prefix": "Claude_",
+  "entra_group_map_table": "llm-gateway-prod-entra-group-map",
   "gateway_cli_tokens": "~/.gateway-cli/oidc-tokens.json"
 }

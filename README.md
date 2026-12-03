@@ -23,7 +23,7 @@
   - [gateway-cli v2의 설치](#gateway-cli-v2의-설치)
 - [정리](#정리)
   - [Agent의 등록 및 활용](#agent의-등록-및-활용)
-    - [A) 스크립트 (`add_agent.sh`) — 권장](#a-스크립트-add_agentsh--권장)
+    - [A) 스크립트 (`add_agent.py`) — 권장](#a-스크립트-add_agentpy--권장)
     - [B) aws CLI + curl (수동)](#b-aws-cli--curl-수동)
     - [C) gateway-cli (VK만 — Cognito Agent가 이미 있을 때)](#c-gateway-cli-vk만--cognito-agent가-이미-있을-때)
   - [Agent Key(VK) 업데이트](#agent-keyvk-업데이트)
@@ -258,8 +258,13 @@ IRSA에 `us.openai.gpt-5.6-*` / `us.openai.gpt-6*` inference-profile 및 underly
 | output | `terraform output -raw cognito_entra_group_map_table_name` |
 
 ```bash
+# 스크립트 (권장) — config.json 의 entra_group_map_table 사용
+python3 update_group_id.py --list
+python3 update_group_id.py <entra-object-id> Claude_AI_dev1
+python3 update_group_id.py <entra-object-id> Claude_AI_dev1 --dry-run
+
+# 또는 aws CLI
 TABLE=$(terraform output -raw cognito_entra_group_map_table_name)
-# 예: unknown → 의미 있는 팀명으로 변경
 aws dynamodb put-item --table-name "$TABLE" --item \
   '{"entra_group_id":{"S":"<entra-object-id>"},"cognito_group":{"S":"Claude_AI_dev1"}}'
 ```
@@ -557,21 +562,21 @@ Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대�
 
 | 방법 | Cognito 등록 | VK 발급 |
 |------|:---:|:---:|
-| A) [`add_agent.sh`](add_agent.sh) | ✅ | ✅ |
+| A) [`add_agent.py`](add_agent.py) | ✅ | ✅ |
 | B) aws CLI + curl | ✅ (수동) | ✅ |
 | C) [`gateway-cli`](#c-gateway-cli-vk만--cognito-agent가-이미-있을-때) | ❌ (이미 있을 때만) | ✅ |
 
 `config.json`(또는 `GATEWAY_CONFIG`)의 `user_pool_id` / `oidc_client_id` / `admin_api_url`을 씁니다. CLI app client에 `ALLOW_USER_PASSWORD_AUTH`가 켜져 있어야 합니다(이 배포 Terraform 기본값).
 
-#### A) 스크립트 (`add_agent.sh`) — 권장
+#### A) 스크립트 (`add_agent.py`) — 권장
 
 등록·그룹·VK를 한 번에 처리합니다.
 
 ```bash
-./add_agent.sh <agent-name>                         # 그룹 생략 → Claude_<name> 생성·배정 + VK
-./add_agent.sh <agent-name> --group Claude_<Dept>_<Team>
-./add_agent.sh <agent-name> --group <Team>          # → Claude_<Team> (이름에 _ 금지)
-./add_agent.sh --list-groups
+python3 add_agent.py <agent-name>                         # 그룹 생략 → Claude_<name> 생성·배정 + VK
+python3 add_agent.py <agent-name> --group Claude_<Dept>_<Team>
+python3 add_agent.py <agent-name> --group <Team>          # → Claude_<Team> (이름에 _ 금지)
+python3 add_agent.py --list-groups
 ```
 
 - 이름에 `@`가 없으면 `{name}@agents.local`로 Cognito 사용자를 만듭니다.
@@ -581,7 +586,7 @@ Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대�
 **잘못된 예 (underscore만 있는 그룹명)**
 
 ```bash
-./add_agent.sh hr-bot --group AWS_Agents
+python3 add_agent.py hr-bot --group AWS_Agents
 # [add_agent:err] 팀명에 underscore(_) 가 있으면 Claude_dept_team 형식으로 해석됩니다.
 #   부서+팀: Claude_AWS_Users 처럼 접두사 포함 전체 이름을 주세요
 ```
@@ -589,7 +594,7 @@ Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대�
 **정상 예 (부서 AWS / 팀 Agents)**
 
 ```bash
-./add_agent.sh hr-bot --group Claude_AWS_Agents
+python3 add_agent.py hr-bot --group Claude_AWS_Agents
 ```
 
 실행 결과 예:
@@ -615,7 +620,7 @@ Agent(예: hr-bot)는 Entra-ID 계정이 없으므로 Hosted UI federation 대�
 
 #### B) aws CLI + curl (수동)
 
-`add_agent.sh`가 하는 일을 풀어서 실행합니다. `USER_POOL_ID` / `OIDC_CLIENT_ID` / `ADMIN_API_URL`은 `config.json` 또는 `source ./load_config.sh`로 채웁니다.
+`add_agent.py`가 하는 일을 풀어서 실행합니다. `USER_POOL_ID` / `OIDC_CLIENT_ID` / `ADMIN_API_URL`은 `config.json` 또는 `source ./load_config.sh`로 채웁니다.
 
 ```bash
 # 저장소 루트에서
@@ -725,10 +730,10 @@ export VIRTUAL_KEY='vk-…'
 **1) 스크립트 — [`update_apiKey.py`](update_apiKey.py)**
 
 ```bash
-./update_apiKey.py hr-bot --password 'Ag_…!'          # 저장해 둔 비번
-./update_apiKey.py hr-bot                             # 비번 모름 → 영구 비번 재설정 후 발급
-./update_apiKey.py hr-bot --set-password 'Ag_NewPass1!'
-./update_apiKey.py hr-bot --out /tmp/hr-bot.vk        # mode 0600
+python3 update_apiKey.py hr-bot --password 'Ag_…!'          # 저장해 둔 비번
+python3 update_apiKey.py hr-bot                             # 비번 모름 → 영구 비번 재설정 후 발급
+python3 update_apiKey.py hr-bot --set-password 'Ag_NewPass1!'
+python3 update_apiKey.py hr-bot --out /tmp/hr-bot.vk        # mode 0600
 ```
 
 이름에 `@`가 없으면 `{name}@agents.local`로 해석합니다.
@@ -766,12 +771,12 @@ curl -sS -X POST "${ADMIN_API_URL%/}/v1/auth/exchange" \
 
 | 목적 | 명령 |
 |------|------|
-| VK만 재발급 | `./update_apiKey.py hr-bot` / `gateway-cli login --no-browser …` / curl exchange |
-| 그룹까지 다시 맞춤 | `./add_agent.sh hr-bot --group Claude_AWS_Agents` |
+| VK만 재발급 | `python3 update_apiKey.py hr-bot` / `gateway-cli login --no-browser …` / curl exchange |
+| 그룹까지 다시 맞춤 | `python3 add_agent.py hr-bot --group Claude_AWS_Agents` |
 
 ### Bedrock 모델 허용 (Claude 5 / GPT-6 등) — IAM이 두 번째 게이트
 
-모델 alias는 DB(`model.model_aliases`)에 이미 있을 수 있습니다. Admin UI / 마이그레이션 / [`add_model.sh`](add_model.sh)로 등록해도, **gateway-proxy IRSA**의 `bedrock:InvokeModel*` 리소스 목록에 foundation-model ARN이 없으면 호출이 조용히 실패합니다.
+모델 alias는 DB(`model.model_aliases`)에 이미 있을 수 있습니다. Admin UI / 마이그레이션 / [`add_model.py`](add_model.py)로 등록해도, **gateway-proxy IRSA**의 `bedrock:InvokeModel*` 리소스 목록에 foundation-model ARN이 없으면 호출이 조용히 실패합니다.
 
 **증상**
 
@@ -836,7 +841,7 @@ terraform apply -target=module.irsa
 **검증 예**
 
 ```bash
-# VK = add_agent.sh 가 준 virtual_key
+# VK = add_agent.py 가 준 virtual_key
 curl -sS https://llm.my-agentic-ai.click/v1/messages \
   -H "Authorization: Bearer $VIRTUAL_KEY" \
   -H "Content-Type: application/json" \
@@ -851,14 +856,14 @@ curl -sS https://llm.my-agentic-ai.click/v1/messages \
 | `claude-sonnet-4-6` | 200 (기존에도 가능) |
 | `claude-fable-5` | IAM OK여도 계정의 Bedrock data retention이 `aws_review`가 아니면 400 |
 
-DB에 alias가 없을 때만 [`add_model.sh`](add_model.sh)로 등록합니다. **alias만 추가하고 IAM을 안 바꾸면 Claude 5는 계속 403**입니다.  
-`add_model.sh`는 ClaudeAdmin id_token이 필요합니다 (`--email` + `--password` 또는 `gateway-cli login` 후 `--token-file`).
+DB에 alias가 없을 때만 [`add_model.py`](add_model.py)로 등록합니다. **alias만 추가하고 IAM을 안 바꾸면 Claude 5는 계속 403**입니다.  
+`add_model.py`는 ClaudeAdmin id_token이 필요합니다 (`--email` + `--password` 또는 `gateway-cli login` 후 `--token-file`).
 
 ### 참고 자료
 
 - Cognito ↔ Entra federation: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](deployment/docs/eks-fargate/10-entra-cognito-federation.md)
 - 설치 기록: [installation-log.md](installation-log.md)
-- Agent: [`add_agent.sh`](add_agent.sh), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), 모델 alias: [`add_model.sh`](add_model.sh), 팀장 지정: [`add_teamleader.py`](add_teamleader.py)
+- Agent: [`add_agent.py`](add_agent.py), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), Entra 팀맵 변경: [`update_group_id.py`](update_group_id.py), 모델 alias: [`add_model.py`](add_model.py), 팀장 지정: [`add_teamleader.py`](add_teamleader.py)
 - IRSA 모델 ARN: `deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` → `bedrock_allowed_model_arns`
 
 ## Quick Guide
@@ -1017,10 +1022,10 @@ Admin UI에는 팀장 지정 화면이 없습니다. **Admin(`ClaudeAdmin`)** �
 gateway-cli login
 
 # 팀장 지정
-./add_teamleader.py user@company.com
+python3 add_teamleader.py user@company.com
 
 # 조회만 (PUT 안 함)
-./add_teamleader.py user@company.com --dry-run
+python3 add_teamleader.py user@company.com --dry-run
 ```
 
 #### B) curl (Admin API)

@@ -426,7 +426,17 @@ IAM: `cognito-idp:CreateGroup` + `AdminAddUserToGroup` / `AdminRemoveUserFromGro
 | 관리자가 `cognito_group` 이름 변경 | 다음 로그인부터 새 팀으로 reconcile |
 | Entra 그룹 claim 자체가 없음 | `Claude_AWS_Users` 주입 |
 
-수동 등록·이름 변경 (terraform apply 불필요):
+수동 등록·이름 변경 (terraform apply 불필요) — 스크립트 [`update_group_id.py`](./update_group_id.py):
+
+```bash
+python3 update_group_id.py --list
+python3 update_group_id.py <entra-object-id> Claude_Development
+python3 update_group_id.py <entra-object-id> Claude_AI_dev1 --dry-run
+# 없는 ID 를 새로 넣을 때
+python3 update_group_id.py <entra-object-id> Claude_Development --create
+```
+
+또는 aws CLI:
 
 ```bash
 TABLE=$(terraform output -raw cognito_entra_group_map_table_name)

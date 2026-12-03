@@ -2,10 +2,10 @@
 """이메일로 사용자를 해당 팀의 팀 리더(TEAM_LEADER)로 지정합니다.
 
 사용:
-  ./add_teamleader.py user@company.com
-  ./add_teamleader.py user@company.com --dry-run
-  ./add_teamleader.py user@company.com --token-file /path/to/id_token.txt
-  ./add_teamleader.py user@company.com --use-chrome-cookie   # macOS + Chrome admin UI 세션
+  python3 add_teamleader.py user@company.com
+  python3 add_teamleader.py user@company.com --dry-run
+  python3 add_teamleader.py user@company.com --token-file /path/to/id_token.txt
+  python3 add_teamleader.py user@company.com --use-chrome-cookie   # macOS + Chrome admin UI 세션
 
 인증 (admin-api 는 admin-ui app client 토큰만 받습니다):
   1) --token / --token-file / ADMIN_BEARER
@@ -445,9 +445,9 @@ def auth_hint(cfg: dict[str, str]) -> str:
     return (
         "해결 방법:\n"
         "  1) https://admin.my-agentic-ai.click 에 ClaudeAdmin 으로 로그인\n"
-        "  2) ./add_teamleader.py <email> --use-chrome-cookie\n"
+        "  2) python3 add_teamleader.py <email> --use-chrome-cookie\n"
         "  또는 Admin UI id_token 을 넘겨서:\n"
-        "     ADMIN_BEARER=<id_token> ./add_teamleader.py <email>\n"
+        "     ADMIN_BEARER=<id_token> python3 add_teamleader.py <email>\n"
         f"  (필요 client_id={admin_ui})"
     )
 
