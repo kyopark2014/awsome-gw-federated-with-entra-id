@@ -8,8 +8,10 @@ This trigger:
 
 1. Maps Entra group values → Cognito `Claude_*` groups (DynamoDB table
    ``ENTRA_GROUP_MAP_TABLE``; keys matched case-insensitively)
-2. Unknown Entra IDs are auto-provisioned as ``Claude_unknown_teamN``
-   (persisted so the same Entra ID always maps to the same team)
+2. Unknown Entra IDs are auto-provisioned as ``Claude_unknown_teamN`` only when
+   *no* Entra ID in the token already has a DynamoDB mapping. If any ID maps to
+   a named team (not ``Claude_unknown_team*``), that mapping wins and unmapped /
+   auto-unknown IDs are ignored.
 3. If mapped teams exist, replaces existing Cognito team groups with them
    (keeps non-team groups like ClaudeAdmin / *_EntraID)
 4. Best-effort CreateGroup + AdminAddUserToGroup / AdminRemoveUserFromGroup
@@ -132,16 +134,51 @@ def _cache_put(entra_id: str, cognito_group: str) -> None:
     _map_cache_ts = time.time()
 
 
+def _used_unknown_team_numbers(table: Any) -> set[int]:
+    """Collect N from existing cognito_group values Claude_unknown_teamN."""
+    used: set[int] = set()
+    exclusive_start_key: dict[str, Any] | None = None
+    prefix = UNKNOWN_TEAM_PREFIX
+    while True:
+        kwargs: dict[str, Any] = {"ProjectionExpression": "entra_group_id, cognito_group"}
+        if exclusive_start_key:
+            kwargs["ExclusiveStartKey"] = exclusive_start_key
+        response = table.scan(**kwargs)
+        for item in response.get("Items") or []:
+            key = str(item.get("entra_group_id", "")).strip()
+            if _is_meta_key(key):
+                continue
+            val = str(item.get("cognito_group", "")).strip()
+            if not val.startswith(prefix):
+                continue
+            tail = val[len(prefix) :]
+            if tail.isdigit():
+                used.add(int(tail))
+        exclusive_start_key = response.get("LastEvaluatedKey")
+        if not exclusive_start_key:
+            break
+    return used
+
+
 def _next_unknown_team_name(table: Any) -> str:
-    """Atomically allocate the next Claude_unknown_teamN via a counter item."""
-    resp = table.update_item(
-        Key={"entra_group_id": _META_COUNTER_KEY},
-        UpdateExpression="ADD #seq :one SET cognito_group = if_not_exists(cognito_group, :label)",
-        ExpressionAttributeNames={"#seq": "seq"},
-        ExpressionAttributeValues={":one": 1, ":label": "counter"},
-        ReturnValues="UPDATED_NEW",
-    )
-    n = int(resp["Attributes"]["seq"])
+    """Allocate Claude_unknown_teamN using the lowest free N (restarts at 1 when free).
+
+    Scans current map values for Claude_unknown_team*, picks the smallest unused
+    positive integer, then stores that N on the meta counter for observability.
+    """
+    used = _used_unknown_team_numbers(table)
+    n = 1
+    while n in used:
+        n += 1
+    try:
+        table.update_item(
+            Key={"entra_group_id": _META_COUNTER_KEY},
+            UpdateExpression="SET #seq = :n, cognito_group = if_not_exists(cognito_group, :label)",
+            ExpressionAttributeNames={"#seq": "seq"},
+            ExpressionAttributeValues={":n": n, ":label": "counter"},
+        )
+    except ClientError as e:
+        logger.warning("pre_token.unknown_team_counter_update_failed n=%s error=%s", n, e)
     return f"{UNKNOWN_TEAM_PREFIX}{n}"
 
 
@@ -200,14 +237,38 @@ def _auto_map_unknown(table: Any, entra_id: str) -> str | None:
     return existing
 
 
+def _is_auto_unknown_team(cognito_group: str) -> bool:
+    """True for Claude_unknown_teamN (auto-provisioned placeholder teams)."""
+    return bool(cognito_group) and cognito_group.startswith(UNKNOWN_TEAM_PREFIX)
+
+
+def _dedupe_groups(groups: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for g in groups:
+        if g and g not in seen:
+            seen.add(g)
+            out.append(g)
+    return out
+
+
 def _resolve_entra_to_cognito(entra_groups: list[str], group_map: dict[str, str]) -> list[str]:
-    """Map Entra IDs to Cognito teams; auto-provision unknown IDs in DynamoDB."""
+    """Map Entra IDs to Cognito teams.
+
+    Preference when multiple Entra IDs are present:
+    1. If any ID already maps to a *named* team (not Claude_unknown_team*), use
+       only those — do not auto-provision, and ignore auto-unknown mappings.
+    2. Else if any ID already maps (including unknown_team*), use those hits only
+       — do not create additional unknown teams for the rest.
+    3. Else (nothing in DynamoDB) auto-provision Claude_unknown_teamN for each ID.
+    """
     if not entra_groups:
         return []
 
     table = _table()
-    mapped: list[str] = []
-    seen: set[str] = set()
+    named: list[str] = []
+    known_any: list[str] = []
+    unmapped: list[str] = []
 
     for raw in entra_groups:
         key = str(raw).strip().lower()
@@ -215,16 +276,42 @@ def _resolve_entra_to_cognito(entra_groups: list[str], group_map: dict[str, str]
             continue
 
         cognito_group = group_map.get(key)
-        if not cognito_group and table is not None:
+        if cognito_group:
+            known_any.append(cognito_group)
+            if not _is_auto_unknown_team(cognito_group):
+                named.append(cognito_group)
+        else:
+            unmapped.append(key)
+
+    if named:
+        chosen = _dedupe_groups(named)
+        logger.info(
+            "pre_token.prefer_named_mapping named=%s ignored_unknown_or_unmapped=%s",
+            chosen,
+            _dedupe_groups([g for g in known_any if _is_auto_unknown_team(g)] + unmapped),
+        )
+        return chosen
+
+    if known_any:
+        chosen = _dedupe_groups(known_any)
+        logger.info(
+            "pre_token.prefer_existing_mapping mapped=%s skipped_unmapped=%s",
+            chosen,
+            unmapped,
+        )
+        return chosen
+
+    # Nothing known — auto-provision each Entra ID.
+    mapped: list[str] = []
+    for key in unmapped:
+        cognito_group = None
+        if table is not None:
             cognito_group = _auto_map_unknown(table, key)
             if cognito_group:
                 group_map[key] = cognito_group
-
-        if cognito_group and cognito_group not in seen:
-            seen.add(cognito_group)
+        if cognito_group:
             mapped.append(cognito_group)
-
-    return mapped
+    return _dedupe_groups(mapped)
 
 
 def _is_team_group(name: str) -> bool:

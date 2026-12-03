@@ -408,7 +408,7 @@ IAM: `cognito-idp:CreateGroup` + `AdminAddUserToGroup` / `AdminRemoveUserFromGro
 | 1. 이벤트 파싱 | `_entra_groups_from_event` | `custom:entra_groups` JSON/CSV → ID 리스트 |
 | 2. 맵 로드 | `_load_entra_group_map` | 테이블 Scan, `__meta__/*` 제외, 키 소문자 정규화, TTL 캐시 |
 | 3. ID별 resolve | `_resolve_entra_to_cognito` | 캐시/맵 hit → 그대로; miss → `_auto_map_unknown` |
-| 4. 자동 할당 | `_next_unknown_team_name` + conditional `PutItem` | `seq` 원자 증가 → `Claude_unknown_team{N}` 저장. 동시 요청은 conditional로 한 매핑에 수렴 |
+| 4. 자동 할당 | `_next_unknown_team_name` + conditional `PutItem` | 맵에 없는 가장 작은 N부터 `Claude_unknown_team{N}` 할당(비어 있으면 1부터). 동시 요청은 conditional로 한 매핑에 수렴 |
 | 5. reconcile | `_reconcile_groups` | **매핑된 팀으로 교체**(merge가 아님). 옛 `Claude_*` 팀 멤버십 제거 |
 | 6. fallback | `DEFAULT_TEAM_GROUP` | Entra ID가 **하나도 없거나** resolve 결과가 비고, Cognito에도 팀 그룹이 없을 때만 |
 | 7. 토큰 | `_set_groups_override` | V2_0 `groupsToOverride` 기록 |
@@ -422,7 +422,8 @@ IAM: `cognito-idp:CreateGroup` + `AdminAddUserToGroup` / `AdminRemoveUserFromGro
 | 상황 | 동작 |
 |------|------|
 | DynamoDB에 이미 있는 Entra ID | 저장된 `cognito_group` 사용 |
-| **처음 보는** Entra ID | `Claude_unknown_team1`, `…2`, … 자동 할당·저장 |
+| **여러** Entra ID 중 **하나라도 named 매핑** (`Claude_unknown_team*` 아님) | **named 매핑만** 사용. 나머지 미등록/auto-unknown ID는 무시·자동 생성 안 함 |
+| 매핑이 전부 없거나 auto-unknown만 | 미등록 ID에 `Claude_unknown_teamN` 자동 할당(이미 있는 unknown 매핑만 있으면 그것만 사용, 추가 생성 안 함) |
 | 관리자가 `cognito_group` 이름 변경 | 다음 로그인부터 새 팀으로 reconcile |
 | Entra 그룹 claim 자체가 없음 | `Claude_AWS_Users` 주입 |
 
