@@ -9,5 +9,8 @@
   "admin_group": "ClaudeAdmin",
   "oidc_group_prefix": "Claude_",
   "entra_group_map_table": "llm-gateway-prod-entra-group-map",
+  "entra_tenant_id": "<ENTRA_TENANT_ID>",
+  "entra_graph_client_id": "<APP_CLIENT_ID_WITH_Group.Read.All>",
+  "entra_graph_client_secret": "<APP_CLIENT_SECRET>",
   "gateway_cli_tokens": "~/.gateway-cli/oidc-tokens.json"
 }

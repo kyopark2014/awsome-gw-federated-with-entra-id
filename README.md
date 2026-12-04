@@ -250,10 +250,11 @@ IRSA에 `us.openai.gpt-5.6-*` / `us.openai.gpt-6*` inference-profile 및 underly
 
 | 항목 | 내용 |
 |------|------|
-| 테이블 | PK `entra_group_id` (소문자 GUID/이름), attr `cognito_group` (`Claude_*`) |
-| 조회 | Pre Token Lambda가 Scan(+60초 캐시) 후 Entra ID별 매핑 |
+| 테이블 | PK `entra_group_id` (소문자 GUID/이름), attr `cognito_group` (`Claude_*`), 선택 `display_name` (Entra 표시명) |
+| 조회 | Pre Token Lambda가 Scan(+60초 캐시) 후 Entra ID별 매핑 (`display_name`은 로그인 매핑에 미사용) |
 | 신규 ID | 카운터 `__meta__/unknown_team_counter`로 `Claude_unknown_teamN` 원자 할당 → PutItem |
-| 수동 변경 | `aws dynamodb put-item`으로 `cognito_group` 덮어쓰기 (terraform apply 불필요) |
+| 수동 변경 | `update_group_id.py` / `aws dynamodb put-item`으로 `cognito_group` 덮어쓰기 (terraform apply 불필요) |
+| 표시명 sync | `sync_group_id.py` — Graph로 `display_name` 채움. 기존 값과 다르면 `cognito_group` 변경 여부 확인 |
 | 이름 변경 후 | 다음 로그인 시 옛 팀 멤버십 제거 + 새 팀 추가 (`_reconcile_groups`) |
 | output | `terraform output -raw cognito_entra_group_map_table_name` |
 
@@ -262,6 +263,11 @@ IRSA에 `us.openai.gpt-5.6-*` / `us.openai.gpt-6*` inference-profile 및 underly
 python3 update_group_id.py --list
 python3 update_group_id.py <entra-object-id> Claude_AI_dev1
 python3 update_group_id.py <entra-object-id> Claude_AI_dev1 --dry-run
+
+# Graph displayName → DynamoDB display_name (수동)
+# Cognito IdP client credentials (앱에 Application Group.Read.All + 관리자 동의)
+python3 sync_group_id.py --dry-run
+python3 sync_group_id.py
 
 # 또는 aws CLI
 TABLE=$(terraform output -raw cognito_entra_group_map_table_name)
@@ -863,7 +869,7 @@ DB에 alias가 없을 때만 [`add_model.py`](add_model.py)로 등록합니다. 
 
 - Cognito ↔ Entra federation: [deployment/docs/eks-fargate/10-entra-cognito-federation.md](deployment/docs/eks-fargate/10-entra-cognito-federation.md)
 - 설치 기록: [installation-log.md](installation-log.md)
-- Agent: [`add_agent.py`](add_agent.py), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), Entra 팀맵 변경: [`update_group_id.py`](update_group_id.py), 모델 alias: [`add_model.py`](add_model.py), 팀장 지정: [`add_teamleader.py`](add_teamleader.py)
+- Agent: [`add_agent.py`](add_agent.py), Agent VK 재발급: [`update_apiKey.py`](update_apiKey.py), Entra 팀맵 변경: [`update_group_id.py`](update_group_id.py), Graph display_name sync: [`sync_group_id.py`](sync_group_id.py), 모델 alias: [`add_model.py`](add_model.py), 팀장 지정: [`add_teamleader.py`](add_teamleader.py)
 - IRSA 모델 ARN: `deployment/terraform/environments/llm-gateway-prod/terraform.tfvars` → `bedrock_allowed_model_arns`
 
 ## Quick Guide

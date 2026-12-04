@@ -140,17 +140,39 @@ https://<COGNITO_DOMAIN>.auth.<REGION>.amazoncognito.com/oauth2/idpresponse
 
 ![그룹을 역할 클레임으로 내보내기](docs/entra-id/img_40b1de2e9d534e8d921822d5e8332a75.png)
 
-설정을 마치면 **추가**를 누릅니다.
+설정을 마치면 **추가**를 누릅니다. (토큰 구성 화면에서 한 번 더 **추가**가 보이면 그것도 눌러 저장을 확정합니다.)
 
-이어서 왼쪽 메뉴에서 **매니페스트**를 엽니다.
+이어서 왼쪽 메뉴에서 **매니페스트**를 선택합니다.
 
 ![앱 등록 — 매니페스트 메뉴](docs/entra-id/img_43264f3150494e59b87d7d7961c818ee.png)
 
-**Microsoft Graph 앱 매니페스트(신규)** 탭에서 `groupMembershipClaims` 값을 `ApplicationGroup` → **`SecurityGroup`**으로 바꾼 뒤 **저장**합니다. `ApplicationGroup`만으로는 토큰에 보안 그룹이 충분히 실리지 않을 수 있고, `SecurityGroup`으로 바꿔야 사용자가 속한 보안 그룹이 claim으로 내려옵니다.
+**Microsoft Graph 앱 매니페스트(신규)**에서 `groupMembershipClaims` 값을 `ApplicationGroup` → **`SecurityGroup`**으로 바꾼 뒤 **저장**합니다. `ApplicationGroup`만으로는 토큰에 보안 그룹이 충분히 실리지 않을 수 있고, `SecurityGroup`으로 바꿔야 사용자가 속한 보안 그룹이 claim으로 내려옵니다.
 
 ![groupMembershipClaims = SecurityGroup](docs/entra-id/img_873067172cf042e2af0fb11e3951a2e0.png)
 
 > **그룹을 역할 클레임으로 내보내기**가 켜져 있으면 Entra claim 이름은 `roles`입니다 — Cognito는 `roles` → `custom:entra_groups`로 저장합니다. Pre Token Lambda가 DynamoDB `ENTRA_GROUP_MAP_TABLE`(Object ID / sAMAccountName → `Claude_*`)으로 변환합니다. 클라우드 전용 그룹은 sAMAccountName을 켜도 **Object ID**(GUID)가 오는 경우가 많으므로 매핑에 GUID를 넣으세요.
+
+### 6) Group 권한 추가 (Microsoft Graph `Group.Read.All`)
+
+운영 스크립트 [`sync_group_id.py`](./sync_group_id.py)가 Cognito IdP에 등록된 앱(client credentials)으로 Graph `GET /groups/{id}`를 호출해 DynamoDB `display_name`을 채웁니다. 이를 위해 앱 등록에 **Application** `Group.Read.All`과 **관리자 동의**가 필요합니다.
+
+1. 앱 등록에서 **A-GW**(또는 federation용 앱)를 연 뒤 **API 사용 권한** → **Microsoft Graph**를 선택합니다.
+2. 권한 목록에서 **`Group.Read.All`**(모든 그룹 읽기)을 선택해 추가합니다. 유형은 **애플리케이션(Application)** 이어야 합니다.
+
+![API 사용 권한 요청 — Group.Read.All](docs/entra-id/img_eb1b505064f745caae195cf47358709a.png)
+
+![API 사용 권한 — Group.Read.All 구성됨](docs/entra-id/img_c454896811744a789bd54937615137d1.png)
+
+3. `Group.Read.All` 추가 후 상태열이 주황 경고이거나 **허용되지 않음**이면, 상단의 **「…에 대한 관리자 동의 허용」**을 선택합니다.
+
+![관리자 동의 허용 — Group.Read.All](docs/entra-id/img_f9c323b1795247cd84a69bda4deb071c.png)
+
+4. 확인 팝업에서 **예**를 누릅니다. 동의가 끝나면 `Group.Read.All` 상태가 초록 체크(**Granted**)여야 합니다.
+
+![관리자 동의 확인](docs/entra-id/img_45b376f8c8344fb8b2d61830cee33e73.png)
+
+> 동의는 **Global Administrator** 또는 **Privileged Role Administrator**가 수행해야 합니다. Application Admin만으로는 Graph Application 권한 동의가 거절될 수 있습니다.  
+> client credentials 토큰 JWT의 `roles`에 `"Group.Read.All"`이 보이면 설정이 반영된 것입니다.
 
 ---
 
@@ -436,6 +458,30 @@ python3 update_group_id.py <entra-object-id> Claude_AI_dev1 --dry-run
 # 없는 ID 를 새로 넣을 때
 python3 update_group_id.py <entra-object-id> Claude_Development --create
 ```
+
+**Graph `display_name` 동기화** — [`sync_group_id.py`](./sync_group_id.py) (로그인 경로 아님, 운영 수동):
+
+DynamoDB 맵을 읽어 Microsoft Graph `GET /groups/{id}` 로 `displayName`을 가져와 `display_name` 속성에 씁니다.  
+Pre Token 매핑 키는 계속 `entra_group_id` → `cognito_group` 만 사용합니다.
+
+| 상황 | 동작 |
+|------|------|
+| `display_name` 없음 | Graph 값으로 채움 |
+| `display_name` == Graph | 유지 |
+| `display_name` ≠ Graph | 현재 `cognito_group` 을 보여 주고 **팀 이름을 바꿀지** 물은 뒤, 입력받으면 `cognito_group`+`display_name` 갱신. 거부해도 `display_name` 은 Graph 값으로 맞춤 |
+| Graph 404/에러 | 경고 후 해당 행 스킵 |
+
+```bash
+# tenant/client 는 Cognito IdP(EntraID)에서 자동 조회 → client credentials (브라우저 불필요)
+python3 sync_group_id.py --dry-run
+python3 sync_group_id.py
+python3 sync_group_id.py --entra-id eab8edd1-4406-4647-b0a1-716ebc0623a3
+# 선택: python3 sync_group_id.py --device-code
+```
+
+`config.json` 의 `user_pool_id` 만 있으면 Cognito `describe-identity-provider EntraID` 로
+tenant·client_id·secret 을 채웁니다. Cognito용 앱에 **Application** `Group.Read.All` +
+**관리자 동의**가 있으면 기본 경로로 Graph를 조회합니다.
 
 또는 aws CLI:
 
