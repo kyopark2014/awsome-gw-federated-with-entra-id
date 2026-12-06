@@ -135,9 +135,16 @@ def normalize_group(input_name: str, prefix: str, admin_group: str) -> str:
 
 
 def gen_password() -> str:
+    """Cognito 정책 충족: 대/소문자·숫자 필수 (최소 12자). 심볼은 선택."""
+    # 랜덤만으로는 숫자가 빠질 수 있어(약 6%) 필수 문자 클래스를 강제한다.
+    lower = secrets.choice(string.ascii_lowercase)
+    upper = secrets.choice(string.ascii_uppercase)
+    digit = secrets.choice(string.digits)
     alphabet = string.ascii_letters + string.digits
-    raw = "".join(secrets.choice(alphabet) for _ in range(16))
-    return f"Ag_{raw}!"
+    rest = "".join(secrets.choice(alphabet) for _ in range(13))
+    chars = list(lower + upper + digit + rest)
+    secrets.SystemRandom().shuffle(chars)
+    return f"Ag_{''.join(chars)}!"
 
 
 def aws_json(args: list[str], region: str) -> dict:
