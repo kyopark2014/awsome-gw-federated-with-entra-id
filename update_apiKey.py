@@ -263,7 +263,7 @@ def main() -> None:
     if not aws_ok(["admin-get-user", "--user-pool-id", pool, "--username", agent_email], region):
         die(
             f"Cognito에 agent가 없습니다: {agent_email}\n"
-            f"  먼저: python3 add_agent.py {agent_local}"
+            f"  먼저: python3 add_agent.py {agent_local} --group <dept> --team <team>"
         )
 
     try:
@@ -278,7 +278,7 @@ def main() -> None:
     if not any(g.startswith(prefix) for g in groups):
         die(
             f"{prefix}* 팀 그룹이 없습니다. VK 발급이 403 no_matching_team_group 됩니다.\n"
-            f"  예: python3 add_agent.py {agent_email} --group Claude_AWS_Agents"
+            f"  예: python3 add_agent.py {agent_email} --group AWS --team Agents"
         )
 
     password = args.password

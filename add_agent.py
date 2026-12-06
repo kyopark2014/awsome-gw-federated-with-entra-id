@@ -2,14 +2,12 @@
 """Entra-ID 없는 Agent를 Cognito에 수동 등록하고 Virtual Key(VK)를 발급합니다.
 
 사용:
-  python3 add_agent.py <agent-name>
-  python3 add_agent.py <agent-name> <group>
-  python3 add_agent.py <agent-name> --group <group>
-  python3 add_agent.py my-bot@agents.local --group Claude_AWS_Users
+  python3 add_agent.py <agent-name> --group <dept> --team <team>
+  python3 add_agent.py my-bot@agents.local --group AWS --team Agents
   python3 add_agent.py --list-groups
 
 동작:
-  - 그룹 미입력 시 에이전트 이름(로컬파트)으로 Claude_<name> 그룹 생성/배정
+  - --group(부서)과 --team 은 항상 필수. Cognito 그룹 = Claude_<group>_<team>
   - 신규: Cognito 사용자 생성 → 그룹 배정 → 영구 비밀번호 설정 → VK 발급
   - 기존 + 같은 그룹: VK만 재발급
   - 기존 + 다른 그룹: 기존 Claude_* 팀 그룹 제거 후 새 그룹으로 갱신 → VK 발급
@@ -119,19 +117,27 @@ def normalize_agent(name: str) -> tuple[str, str]:
     return email, local
 
 
-def normalize_group(input_name: str, prefix: str, admin_group: str) -> str:
-    if not input_name:
-        die("그룹명이 비어 있습니다")
-    if input_name == admin_group:
+def normalize_segment(value: str, label: str) -> str:
+    """부서/팀 세그먼트 정규화. underscore 금지(하이픈 사용)."""
+    name = value.strip()
+    if not name:
+        die(f"{label} 이(가) 비어 있습니다")
+    if "_" in name:
+        die(
+            f"{label} 에 underscore(_) 를 쓸 수 없습니다. 하이픈(-)을 쓰세요.\n"
+            f"  예: --group AI-Center --team Backend  → Claude_AI-Center_Backend"
+        )
+    return name
+
+
+def build_team_group(group: str, team: str, prefix: str, admin_group: str) -> str:
+    """Claude_<group>_<team> Cognito 팀 그룹명 생성."""
+    dept = normalize_segment(group, "--group(부서)")
+    team_name = normalize_segment(team, "--team")
+    cognito_group = f"{prefix}{dept}_{team_name}"
+    if cognito_group == admin_group:
         die(f"{admin_group} 은 팀 그룹이 아닙니다")
-    if input_name.startswith(prefix):
-        return input_name
-    if "_" in input_name:
-        err("팀명에 underscore(_) 가 있으면 Claude_dept_team 형식으로 해석됩니다.")
-        err("  한 팀: 하이픈 사용 → Claude_My-Agent")
-        err("  부서+팀: Claude_AWS_Users 처럼 접두사 포함 전체 이름을 주세요")
-        raise SystemExit(1)
-    return f"{prefix}{input_name}"
+    return cognito_group
 
 
 def gen_password() -> str:
@@ -321,12 +327,15 @@ def parse_args() -> argparse.Namespace:
         help="agent 이름 또는 email (예: hr-bot, hr-bot@agents.local)",
     )
     p.add_argument(
-        "group_pos",
-        nargs="?",
+        "--group",
         default="",
-        help="팀 그룹 (위치 인자, --group 과 동일)",
+        help="부서명 (필수). Cognito 그룹 = Claude_<group>_<team>",
     )
-    p.add_argument("--group", "--team", dest="group", default="", help="팀 그룹명")
+    p.add_argument(
+        "--team",
+        default="",
+        help="팀명 (필수). Cognito 그룹 = Claude_<group>_<team>",
+    )
     p.add_argument("--password", default="", help="사용할 Cognito 영구 비밀번호")
     p.add_argument("--out", default="", help="발급된 VK를 저장할 파일 경로 (mode 0600)")
     p.add_argument(
@@ -362,14 +371,19 @@ def main() -> None:
 
     if not args.agent:
         die("agent 이름이 필요합니다")
+    if not args.group or not args.team:
+        die(
+            "--group 과 --team 은 항상 필요합니다.\n"
+            "  예: python3 add_agent.py agentic-work --group AWS --team Agents\n"
+            "  → Cognito 그룹 Claude_AWS_Agents"
+        )
 
     agent_email, agent_local = normalize_agent(args.agent)
-    group_input = args.group or args.group_pos or agent_local
-    team_group = normalize_group(group_input, prefix, admin_group)
+    team_group = build_team_group(args.group, args.team, prefix, admin_group)
 
     log(f"config={cfg['config_path']}")
     log(f"region={region} pool={pool}")
-    log(f"agent={agent_email} group={team_group}")
+    log(f"agent={agent_email} group={args.group} team={args.team} cognito_group={team_group}")
 
     try:
         ensure_group(pool, team_group, agent_local, region)
@@ -443,7 +457,9 @@ def main() -> None:
     print()
     print(f"  action:        {action}")
     print(f"  agent:         {agent_email}")
-    print(f"  group:         {team_group}")
+    print(f"  group:         {args.group}")
+    print(f"  team:          {args.team}")
+    print(f"  cognito_group: {team_group}")
     print(f"  password:      {password}")
     print(f"  virtual_key:   {vk}")
     print()
@@ -455,7 +471,9 @@ def main() -> None:
     print("  # 재발급 (VK만)")
     print(f"  python3 update_apiKey.py {agent_email} --password '{password}'")
     print("  # 그룹까지 다시 맞추려면")
-    print(f"  python3 add_agent.py {agent_email} --group {team_group}")
+    print(
+        f"  python3 add_agent.py {agent_email} --group {args.group} --team {args.team}"
+    )
     print()
     print("  DB 반영: exchange 시 자동. 팀 예산 미설정이면 API 429 — Admin UI Budgets 에서 활성화")
     print()
