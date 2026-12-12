@@ -824,12 +824,15 @@ bedrock_allowed_model_arns = [
   "arn:aws:bedrock:*::foundation-model/openai.gpt-6-*",
   "arn:aws:bedrock:*::foundation-model/openai.gpt-6.1-*",
   "arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-*",
+  "arn:aws:bedrock:*::foundation-model/openai.gpt-6.3-*",
   "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6-*",
   "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6.1-*",
   "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6.2-*",
+  "arn:aws:bedrock:*:*:inference-profile/us.openai.gpt-6.3-*",
   "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6-*",
   "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6.1-*",
   "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6.2-*",
+  "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6.3-*",
   "arn:aws:bedrock:*:*:project/default",
 ]
 ```
